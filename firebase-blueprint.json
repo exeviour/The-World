@@ -1,0 +1,281 @@
+{
+  "entities": {
+    "Article": {
+      "title": "Article",
+      "description": "Published news articles, live synced stories, web briefings, and original literary works (stories, novels, poems, debates, public speakings).",
+      "type": "object",
+      "properties": {
+        "title": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 220,
+          "description": "Headline or title of the piece."
+        },
+        "dek": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 600,
+          "description": "Short summary or standfirst."
+        },
+        "category": {
+          "type": "string",
+          "enum": [
+            "Current Affairs",
+            "Presidential Affairs",
+            "Business",
+            "Hurumende Diaspora",
+            "Sports",
+            "Entertainment",
+            "Africa News",
+            "World News",
+            "Crime & Courts",
+            "Feature",
+            "Stories",
+            "Novels",
+            "Poems",
+            "Debates",
+            "Public Speakings",
+            "Technology",
+            "Science",
+            "Health"
+          ],
+          "description": "Assigned editorial desk or literary category."
+        },
+        "subtopics": {
+          "type": "array",
+          "description": "Up to 5 short tags for the article."
+        },
+        "authorName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120,
+          "description": "Display byline name."
+        },
+        "authorRole": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120,
+          "description": "Reporter or contributor role."
+        },
+        "authorUid": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "maxLength": 128,
+          "description": "Firebase Auth UID of the publisher who uploaded the article."
+        },
+        "publishedAt": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 40,
+          "description": "Human-readable publication date."
+        },
+        "publishedTimestamp": {
+          "type": "number",
+          "description": "Unix epoch milliseconds for chronological sorting."
+        },
+        "readMinutes": {
+          "type": "number",
+          "description": "Estimated reading time in minutes (1 to 120)."
+        },
+        "viewsCount": {
+          "type": "number",
+          "description": "Display popularity metric."
+        },
+        "isFeatured": {
+          "type": "boolean",
+          "description": "Whether the article appears in the featured carousel."
+        },
+        "isTrending": {
+          "type": "boolean",
+          "description": "Whether the article is marked trending."
+        },
+        "isPublished": {
+          "type": "boolean",
+          "description": "Visibility flag for public feed queries."
+        },
+        "sourceType": {
+          "type": "string",
+          "enum": ["original", "live_rss", "web_briefing"],
+          "description": "Origin of the story."
+        },
+        "sourceName": {
+          "type": "string",
+          "maxLength": 120,
+          "description": "Name of external news source or publication."
+        },
+        "sourceUrl": {
+          "type": "string",
+          "maxLength": 1000,
+          "description": "Original public HTTP/HTTPS article URL."
+        },
+        "imageUrl": {
+          "type": "string",
+          "maxLength": 1000,
+          "description": "Optional public HTTP/HTTPS image URL."
+        },
+        "imageAlt": {
+          "type": "string",
+          "maxLength": 300,
+          "description": "Accessible alt text for the cover media."
+        },
+        "figureCaption": {
+          "type": "string",
+          "maxLength": 400,
+          "description": "Caption displayed beneath the hero media."
+        },
+        "editorialPlate": {
+          "type": "string",
+          "maxLength": 40,
+          "description": "Built-in geometric editorial illustration variant."
+        },
+        "pullQuote": {
+          "type": "string",
+          "maxLength": 400,
+          "description": "Optional highlighted pull quote."
+        },
+        "body": {
+          "type": "array",
+          "description": "Bounded list of article paragraphs (1 to 60 items)."
+        },
+        "citations": {
+          "type": "array",
+          "description": "Bounded list of grounded source citations (0 to 12 items)."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server last-modified timestamp."
+        }
+      },
+      "required": [
+        "title",
+        "dek",
+        "category",
+        "subtopics",
+        "authorName",
+        "authorRole",
+        "authorUid",
+        "publishedAt",
+        "publishedTimestamp",
+        "readMinutes",
+        "viewsCount",
+        "isFeatured",
+        "isTrending",
+        "isPublished",
+        "sourceType",
+        "imageAlt",
+        "figureCaption",
+        "body",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "SavedEntry": {
+      "title": "SavedEntry",
+      "description": "Bookmark reference saved by a reader.",
+      "type": "object",
+      "properties": {
+        "articleId": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "maxLength": 128
+        },
+        "title": {
+          "type": "string",
+          "maxLength": 220
+        },
+        "category": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "savedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["articleId", "title", "category", "savedAt"]
+    },
+    "UserPreferences": {
+      "title": "UserPreferences",
+      "description": "Private reader typography, theme, and followed desk preferences.",
+      "type": "object",
+      "properties": {
+        "themeMode": {
+          "type": "string",
+          "enum": ["light", "dark", "system"]
+        },
+        "readerFont": {
+          "type": "string",
+          "enum": ["sans", "serif"]
+        },
+        "readerTextSize": {
+          "type": "string",
+          "enum": ["compact", "standard", "large"]
+        },
+        "followedTopics": {
+          "type": "array",
+          "description": "Bounded list of up to 20 followed news desks."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["themeMode", "readerFont", "readerTextSize", "followedTopics", "updatedAt"]
+    },
+    "RssSourcePreference": {
+      "title": "RssSourcePreference",
+      "description": "Admin-managed toggle state for allowlisted public RSS feeds.",
+      "type": "object",
+      "properties": {
+        "feedId": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "maxLength": 64
+        },
+        "label": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "category": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "enabled": {
+          "type": "boolean"
+        },
+        "autoSync": {
+          "type": "boolean"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["feedId", "label", "category", "enabled", "autoSync", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/articles/{articleId}": {
+      "schema": { "$ref": "#/entities/Article" },
+      "description": "Published news, synced live stories, grounded briefings, and original literary works."
+    },
+    "/rss_sources/{sourceId}": {
+      "schema": { "$ref": "#/entities/RssSourcePreference" },
+      "description": "Admin-managed enablement state for allowlisted public RSS feeds."
+    },
+    "/users/{userId}/saved/{articleId}": {
+      "schema": { "$ref": "#/entities/SavedEntry" },
+      "description": "Private reader bookmarks scoped strictly to the owning user."
+    },
+    "/users/{userId}/settings/{settingId}": {
+      "schema": { "$ref": "#/entities/UserPreferences" },
+      "description": "Private reader preferences scoped strictly to the owning user."
+    }
+  }
+}

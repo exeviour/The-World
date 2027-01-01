@@ -10,16 +10,28 @@ export type NewsCategory =
   | 'World News'
   | 'Crime & Courts'
   | 'Feature'
+  | 'Stories'
+  | 'Novels'
+  | 'Poems'
+  | 'Debates'
+  | 'Public Speakings'
   | 'Technology'
   | 'Science'
   | 'Health';
 
-export type NavTab = 'home' | 'categories' | 'saved' | 'profile';
+export type NavTab = 'home' | 'categories' | 'studio' | 'saved' | 'profile';
 
 export type ThemeMode = 'light' | 'dark' | 'system';
 
 export type ReaderFont = 'sans' | 'serif';
 export type ReaderTextSize = 'compact' | 'standard' | 'large';
+
+export type ArticleSourceType = 'original' | 'live_rss' | 'web_briefing';
+
+export interface ArticleCitation {
+  title: string;
+  url: string;
+}
 
 export type EditorialPlateVariant =
   | 'cinema-grid'
@@ -31,7 +43,9 @@ export type EditorialPlateVariant =
   | 'court-scales'
   | 'diaspora-bridge'
   | 'sports-arena'
-  | 'africa-continent';
+  | 'africa-continent'
+  | 'literary-folio'
+  | 'debate-podium';
 
 export type TopicIconName =
   | 'newspaper'
@@ -44,6 +58,11 @@ export type TopicIconName =
   | 'world'
   | 'scale'
   | 'star'
+  | 'book'
+  | 'bookOpen'
+  | 'feather'
+  | 'messages'
+  | 'mic'
   | 'cpu'
   | 'atom'
   | 'heart';
@@ -58,18 +77,33 @@ export interface NewsArticle {
     name: string;
     role: string;
   };
+  authorUid?: string;
   publishedAt: string;
   publishedTimestamp: number;
   readMinutes: number;
   viewsCount: number;
   isFeatured: boolean;
   isTrending: boolean;
+  isPublished?: boolean;
+  sourceType?: ArticleSourceType;
+  sourceName?: string;
+  sourceUrl?: string;
   imageUrl?: string;
   imageAlt: string;
   figureCaption: string;
   editorialPlate?: EditorialPlateVariant;
   pullQuote?: string;
   body: string[];
+  citations?: ArticleCitation[];
+  isCloud?: boolean;
+}
+
+export interface RssFeedInfo {
+  id: string;
+  label: string;
+  category: Exclude<NewsCategory, 'Trending'>;
+  sourceName: string;
+  defaultEnabled: boolean;
 }
 
 export interface NewsNotification {

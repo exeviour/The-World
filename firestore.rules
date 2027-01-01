@@ -1,0 +1,319 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // ---- Reusable Hardened Primitives ----
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isVerifiedUser() && request.auth.uid == userId;
+    }
+
+    function isAdmin() {
+      return isVerifiedUser() && (
+        request.auth.token.email == 'zezayiexeviour83@gmail.com' ||
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidOptionalUrl(val) {
+      return val is string && val.size() <= 1000 && (
+        val == '' ||
+        val.matches('^https://.*') ||
+        val.matches('^http://.*') ||
+        val.matches('^/src/assets/.*')
+      );
+    }
+
+    function isAllowedCategory(cat) {
+      return cat in [
+        'Current Affairs',
+        'Presidential Affairs',
+        'Business',
+        'Hurumende Diaspora',
+        'Sports',
+        'Entertainment',
+        'Africa News',
+        'World News',
+        'Crime & Courts',
+        'Feature',
+        'Stories',
+        'Novels',
+        'Poems',
+        'Debates',
+        'Public Speakings',
+        'Technology',
+        'Science',
+        'Health'
+      ];
+    }
+
+    function isValidArticle(data) {
+      return data.keys().hasAll([
+        'title',
+        'dek',
+        'category',
+        'subtopics',
+        'authorName',
+        'authorRole',
+        'authorUid',
+        'publishedAt',
+        'publishedTimestamp',
+        'readMinutes',
+        'viewsCount',
+        'isFeatured',
+        'isTrending',
+        'isPublished',
+        'sourceType',
+        'imageAlt',
+        'figureCaption',
+        'body',
+        'createdAt',
+        'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'title',
+        'dek',
+        'category',
+        'subtopics',
+        'authorName',
+        'authorRole',
+        'authorUid',
+        'publishedAt',
+        'publishedTimestamp',
+        'readMinutes',
+        'viewsCount',
+        'isFeatured',
+        'isTrending',
+        'isPublished',
+        'sourceType',
+        'sourceName',
+        'sourceUrl',
+        'imageUrl',
+        'imageAlt',
+        'figureCaption',
+        'editorialPlate',
+        'pullQuote',
+        'body',
+        'citations',
+        'createdAt',
+        'updatedAt'
+      ]) &&
+      data.title is string && data.title.size() >= 3 && data.title.size() <= 220 &&
+      data.dek is string && data.dek.size() <= 600 &&
+      isAllowedCategory(data.category) &&
+      data.subtopics is list && data.subtopics.size() <= 5 &&
+      (data.subtopics.size() == 0 || (data.subtopics[0] is string && data.subtopics[0].size() <= 60)) &&
+      data.authorName is string && data.authorName.size() >= 1 && data.authorName.size() <= 120 &&
+      data.authorRole is string && data.authorRole.size() >= 1 && data.authorRole.size() <= 120 &&
+      isValidId(data.authorUid) &&
+      data.publishedAt is string && data.publishedAt.size() >= 3 && data.publishedAt.size() <= 40 &&
+      data.publishedTimestamp is number && data.publishedTimestamp > 0 &&
+      data.readMinutes is number && data.readMinutes >= 1 && data.readMinutes <= 120 &&
+      data.viewsCount is number && data.viewsCount >= 0 && data.viewsCount <= 100000000 &&
+      data.isFeatured is bool &&
+      data.isTrending is bool &&
+      data.isPublished is bool &&
+      data.sourceType in ['original', 'live_rss', 'web_briefing'] &&
+      (!('sourceName' in data) || (data.sourceName is string && data.sourceName.size() <= 120)) &&
+      (!('sourceUrl' in data) || isValidOptionalUrl(data.sourceUrl)) &&
+      (!('imageUrl' in data) || isValidOptionalUrl(data.imageUrl)) &&
+      data.imageAlt is string && data.imageAlt.size() <= 300 &&
+      data.figureCaption is string && data.figureCaption.size() <= 400 &&
+      (!('editorialPlate' in data) || (data.editorialPlate is string && data.editorialPlate.size() <= 40)) &&
+      (!('pullQuote' in data) || (data.pullQuote is string && data.pullQuote.size() <= 400)) &&
+      data.body is list && data.body.size() >= 1 && data.body.size() <= 60 &&
+      data.body[0] is string && data.body[0].size() >= 1 && data.body[0].size() <= 6000 &&
+      (!('citations' in data) || (
+        data.citations is list && data.citations.size() <= 12 &&
+        (data.citations.size() == 0 || data.citations[0] is map)
+      )) &&
+      data.createdAt is timestamp &&
+      data.updatedAt is timestamp;
+    }
+
+    function isValidSavedEntry(data) {
+      return data.keys().hasAll(['articleId', 'title', 'category', 'savedAt']) &&
+        data.keys().hasOnly(['articleId', 'title', 'category', 'savedAt']) &&
+        isValidId(data.articleId) &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 220 &&
+        data.category is string && data.category.size() >= 1 && data.category.size() <= 40 &&
+        data.savedAt is timestamp;
+    }
+
+    function isValidUserPreferences(data) {
+      return data.keys().hasAll(['themeMode', 'readerFont', 'readerTextSize', 'followedTopics', 'updatedAt']) &&
+        data.keys().hasOnly(['themeMode', 'readerFont', 'readerTextSize', 'followedTopics', 'updatedAt']) &&
+        data.themeMode in ['light', 'dark', 'system'] &&
+        data.readerFont in ['sans', 'serif'] &&
+        data.readerTextSize in ['compact', 'standard', 'large'] &&
+        data.followedTopics is list && data.followedTopics.size() <= 20 &&
+        (data.followedTopics.size() == 0 || (data.followedTopics[0] is string && data.followedTopics[0].size() <= 40)) &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidRssSource(data) {
+      return data.keys().hasAll(['feedId', 'label', 'category', 'enabled', 'autoSync', 'updatedAt']) &&
+        data.keys().hasOnly(['feedId', 'label', 'category', 'enabled', 'autoSync', 'updatedAt']) &&
+        isValidId(data.feedId) &&
+        data.label is string && data.label.size() >= 1 && data.label.size() <= 120 &&
+        isAllowedCategory(data.category) &&
+        data.enabled is bool &&
+        data.autoSync is bool &&
+        data.updatedAt is timestamp;
+    }
+
+    // ---- Startup Connection Check (Read-Only Sentinel) ----
+    match /test/{docId} {
+      allow get: if docId == 'connection';
+      allow list, write: if false;
+    }
+
+    // ---- Admin Directory (Managed Out-of-Band) ----
+    match /admins/{uid} {
+      allow get: if isOwner(uid);
+      allow list, write: if false;
+    }
+
+    // ---- Published Articles, Live Stories & Literary Works ----
+    match /articles/{articleId} {
+      allow get: if isValidId(articleId) && (
+        existing().isPublished == true ||
+        isAdmin() ||
+        (isVerifiedUser() && existing().authorUid == request.auth.uid)
+      );
+
+      allow list: if (
+        existing().isPublished == true ||
+        isAdmin() ||
+        (isVerifiedUser() && existing().authorUid == request.auth.uid)
+      );
+
+      allow create: if isVerifiedUser() &&
+        isValidId(articleId) &&
+        isValidArticle(incoming()) &&
+        incoming().authorUid == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+
+      allow update: if isVerifiedUser() &&
+        isValidId(articleId) &&
+        isValidArticle(incoming()) &&
+        incoming().authorUid == existing().authorUid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time && (
+          isAdmin() ||
+          (
+            existing().authorUid == request.auth.uid &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'title',
+              'dek',
+              'category',
+              'subtopics',
+              'authorName',
+              'authorRole',
+              'readMinutes',
+              'isPublished',
+              'imageUrl',
+              'imageAlt',
+              'figureCaption',
+              'pullQuote',
+              'body',
+              'updatedAt'
+            ])
+          )
+        );
+
+      allow delete: if isVerifiedUser() &&
+        isValidId(articleId) &&
+        (isAdmin() || existing().authorUid == request.auth.uid);
+    }
+
+    // ---- Admin-Managed RSS Feed Preferences ----
+    match /rss_sources/{sourceId} {
+      allow get: if isValidId(sourceId) && (existing().enabled == true || isAdmin());
+      allow list: if existing().enabled == true || isAdmin();
+      allow create: if isAdmin() &&
+        isValidId(sourceId) &&
+        isValidRssSource(incoming()) &&
+        incoming().feedId == sourceId &&
+        incoming().updatedAt == request.time;
+      allow update: if isAdmin() &&
+        isValidId(sourceId) &&
+        isValidRssSource(incoming()) &&
+        incoming().feedId == existing().feedId &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'label',
+          'category',
+          'enabled',
+          'autoSync',
+          'updatedAt'
+        ]);
+      allow delete: if isAdmin() && isValidId(sourceId);
+    }
+
+    // ---- Private User Reading Library ----
+    match /users/{userId}/saved/{articleId} {
+      allow get: if isOwner(userId) && isValidId(articleId);
+      allow list: if isOwner(userId);
+      allow create: if isOwner(userId) &&
+        isValidId(articleId) &&
+        isValidSavedEntry(incoming()) &&
+        incoming().articleId == articleId &&
+        incoming().savedAt == request.time;
+      allow update: if isOwner(userId) &&
+        isValidId(articleId) &&
+        isValidSavedEntry(incoming()) &&
+        incoming().articleId == existing().articleId &&
+        incoming().savedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['title', 'category', 'savedAt']);
+      allow delete: if isOwner(userId) && isValidId(articleId);
+    }
+
+    // ---- Private User Preferences ----
+    match /users/{userId}/settings/{settingId} {
+      allow get: if isOwner(userId) && isValidId(settingId);
+      allow list: if false;
+      allow create: if isOwner(userId) &&
+        isValidId(settingId) &&
+        isValidUserPreferences(incoming()) &&
+        incoming().updatedAt == request.time;
+      allow update: if isOwner(userId) &&
+        isValidId(settingId) &&
+        isValidUserPreferences(incoming()) &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'themeMode',
+          'readerFont',
+          'readerTextSize',
+          'followedTopics',
+          'updatedAt'
+        ]);
+      allow delete: if isOwner(userId) && isValidId(settingId);
+    }
+  }
+}

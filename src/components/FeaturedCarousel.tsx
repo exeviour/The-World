@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { ChevronLeft, ChevronRight, Clock } from 'lucide-react';
+import { ArrowRight, ChevronLeft, ChevronRight, Clock } from 'lucide-react';
 import { NewsArticle } from '../types/news';
 import { ArticleMedia } from './ArticleMedia';
 
@@ -55,7 +55,7 @@ export const FeaturedCarousel: React.FC<FeaturedCarouselProps> = ({
             <button
               type="button"
               onClick={() => onOpenArticle(current.id)}
-              className="w-full h-full block text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500"
+              className="absolute inset-0 w-full h-full block text-left cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500"
               aria-label={`Read featured story: ${current.title}`}
             >
               <ArticleMedia
@@ -67,7 +67,7 @@ export const FeaturedCarousel: React.FC<FeaturedCarouselProps> = ({
                 className="transition-transform duration-500 group-hover:scale-[1.02]"
               />
               <div
-                className="absolute inset-0 bg-gradient-to-t from-slate-950/90 via-slate-950/40 to-transparent"
+                className="absolute inset-0 bg-gradient-to-t from-slate-950/90 via-slate-950/45 to-transparent"
                 aria-hidden="true"
               />
               <div className="absolute inset-x-0 bottom-0 p-5 sm:p-7 flex flex-col gap-2">
@@ -80,11 +80,17 @@ export const FeaturedCarousel: React.FC<FeaturedCarouselProps> = ({
                 <p className="hidden sm:block text-sm text-slate-200/90 line-clamp-2 max-w-xl">
                   {current.dek}
                 </p>
-                <div className="flex items-center gap-2 text-xs text-slate-300 pt-1 tabular-nums">
-                  <Clock className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-                  <span>{current.readMinutes} Minute Read</span>
-                  <span aria-hidden="true">·</span>
-                  <span>{current.publishedAt}</span>
+                <div className="flex items-center justify-between gap-3 pt-1">
+                  <div className="flex items-center gap-2 text-xs text-slate-300 tabular-nums">
+                    <Clock className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                    <span>{current.readMinutes} Minute Read</span>
+                    <span aria-hidden="true">·</span>
+                    <span>{current.publishedAt}</span>
+                  </div>
+                  <span className="inline-flex items-center gap-1 text-xs font-semibold text-sky-300 group-hover:text-sky-200 whitespace-nowrap shrink-0">
+                    Read story
+                    <ArrowRight className="w-3.5 h-3.5 transition-transform group-hover:translate-x-0.5" />
+                  </span>
                 </div>
               </div>
             </button>
@@ -94,7 +100,7 @@ export const FeaturedCarousel: React.FC<FeaturedCarouselProps> = ({
                 <button
                   type="button"
                   onClick={handlePrev}
-                  className="hidden sm:flex absolute left-3 top-1/2 -translate-y-1/2 w-10 h-10 items-center justify-center rounded-full bg-slate-950/55 hover:bg-slate-950/80 text-white opacity-0 group-hover:opacity-100 focus-visible:opacity-100 transition-opacity focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400"
+                  className="hidden sm:flex absolute left-3 top-1/2 -translate-y-1/2 z-10 w-10 h-10 items-center justify-center rounded-full bg-slate-950/55 hover:bg-slate-950/80 text-white opacity-0 group-hover:opacity-100 focus-visible:opacity-100 transition-opacity focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400"
                   aria-label="Previous featured story"
                 >
                   <ChevronLeft className="w-5 h-5" />
@@ -102,7 +108,7 @@ export const FeaturedCarousel: React.FC<FeaturedCarouselProps> = ({
                 <button
                   type="button"
                   onClick={handleNext}
-                  className="hidden sm:flex absolute right-3 top-1/2 -translate-y-1/2 w-10 h-10 items-center justify-center rounded-full bg-slate-950/55 hover:bg-slate-950/80 text-white opacity-0 group-hover:opacity-100 focus-visible:opacity-100 transition-opacity focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400"
+                  className="hidden sm:flex absolute right-3 top-1/2 -translate-y-1/2 z-10 w-10 h-10 items-center justify-center rounded-full bg-slate-950/55 hover:bg-slate-950/80 text-white opacity-0 group-hover:opacity-100 focus-visible:opacity-100 transition-opacity focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400"
                   aria-label="Next featured story"
                 >
                   <ChevronRight className="w-5 h-5" />
@@ -162,7 +168,7 @@ export const FeaturedCarousel: React.FC<FeaturedCarouselProps> = ({
                   key={article.id}
                   type="button"
                   onClick={() => onOpenArticle(article.id)}
-                  className="w-full py-3.5 text-left group flex items-start gap-3 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500 rounded-lg"
+                  className="w-full py-3.5 text-left group flex items-start gap-3 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500 rounded-lg"
                 >
                   <span className="text-xs font-semibold tabular-nums text-sky-600 dark:text-sky-400 pt-0.5 shrink-0">
                     0{idx + 1}.

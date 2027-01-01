@@ -1,5 +1,6 @@
 import React from 'react';
-import { Monitor, Moon, Sun, Trash2 } from 'lucide-react';
+import { LogIn, LogOut, Monitor, Moon, Sun, Trash2 } from 'lucide-react';
+import type { User } from 'firebase/auth';
 import {
   NewsCategory,
   ReaderFont,
@@ -7,14 +8,18 @@ import {
   ThemeMode,
 } from '../types/news';
 import { TOPICS_CATALOG } from '../data/articles';
+import { isUserAdmin } from '../lib/firebase';
 
 interface ProfileViewProps {
+  user: User | null;
   themeMode: ThemeMode;
   readerFont: ReaderFont;
   readerTextSize: ReaderTextSize;
   savedCount: number;
   historyCount: number;
   followedTopics: Set<Exclude<NewsCategory, 'Trending'>>;
+  onSignIn: () => Promise<void>;
+  onSignOut: () => Promise<void>;
   onChangeTheme: (mode: ThemeMode) => void;
   onChangeFont: (font: ReaderFont) => void;
   onChangeTextSize: (size: ReaderTextSize) => void;
@@ -23,12 +28,15 @@ interface ProfileViewProps {
 }
 
 export const ProfileView: React.FC<ProfileViewProps> = ({
+  user,
   themeMode,
   readerFont,
   readerTextSize,
   savedCount,
   historyCount,
   followedTopics,
+  onSignIn,
+  onSignOut,
   onChangeTheme,
   onChangeFont,
   onChangeTextSize,
@@ -37,13 +45,45 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
 }) => {
   return (
     <section className="max-w-4xl mx-auto px-4 sm:px-6 lg:px-8 py-6 sm:py-8 space-y-6">
-      <div>
-        <h1 className="text-2xl sm:text-3xl font-bold text-slate-900 dark:text-slate-50">
-          Reader Preferences
-        </h1>
-        <p className="text-sm text-slate-600 dark:text-slate-400 mt-1">
-          Customize NewsPro appearance, reading typography, and followed topics.
-        </p>
+      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+        <div>
+          <h1 className="text-2xl sm:text-3xl font-bold text-slate-900 dark:text-slate-50">
+            Reader Preferences
+          </h1>
+          <p className="text-sm text-slate-600 dark:text-slate-400 mt-1">
+            Customize NewsPro appearance, reading typography, and cloud sync.
+          </p>
+        </div>
+
+        {user ? (
+          <div className="flex items-center gap-3 bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 rounded-xl px-3.5 py-2 self-start">
+            <div>
+              <p className="text-xs font-semibold text-slate-900 dark:text-slate-100">
+                {user.displayName || user.email}
+              </p>
+              <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                {isUserAdmin(user) ? 'Admin Publisher · Synced' : 'Cloud Sync Active'}
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={onSignOut}
+              className="min-h-[34px] px-2.5 rounded-lg text-xs font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 inline-flex items-center gap-1"
+            >
+              <LogOut className="w-3.5 h-3.5" />
+              Sign out
+            </button>
+          </div>
+        ) : (
+          <button
+            type="button"
+            onClick={onSignIn}
+            className="min-h-[40px] px-4 py-2 rounded-xl bg-sky-600 hover:bg-sky-700 text-white text-xs font-semibold inline-flex items-center gap-2 self-start whitespace-nowrap"
+          >
+            <LogIn className="w-4 h-4" />
+            Sign in to Sync
+          </button>
+        )}
       </div>
 
       {/* Summary Metrics Strip */}

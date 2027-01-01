@@ -1,27 +1,33 @@
 import React, { useEffect, useState } from 'react';
 import {
   ArrowLeft,
+  ArrowRight,
   Bookmark,
   Check,
   Clock,
+  ExternalLink,
   Share2,
+  Trash2,
   Type,
 } from 'lucide-react';
 import { NewsArticle, ReaderFont, ReaderTextSize } from '../types/news';
 import { ArticleMedia } from './ArticleMedia';
 import { ArticleCard } from './ArticleCard';
+import { sanitizeUrl } from '../lib/firebase';
 
 interface ArticleReaderProps {
   article: NewsArticle;
   relatedArticles: NewsArticle[];
   isSaved: boolean;
   savedIds: Set<string>;
+  canDelete?: boolean;
   readerFont: ReaderFont;
   readerTextSize: ReaderTextSize;
   onChangeFont: (font: ReaderFont) => void;
   onChangeTextSize: (size: ReaderTextSize) => void;
   onBack: () => void;
   onToggleSave: (articleId: string) => void;
+  onDeleteArticle?: (articleId: string) => void;
   onOpenArticle: (articleId: string) => void;
 }
 
@@ -30,12 +36,14 @@ export const ArticleReader: React.FC<ArticleReaderProps> = ({
   relatedArticles,
   isSaved,
   savedIds,
+  canDelete,
   readerFont,
   readerTextSize,
   onChangeFont,
   onChangeTextSize,
   onBack,
   onToggleSave,
+  onDeleteArticle,
   onOpenArticle,
 }) => {
   const [scrollProgress, setScrollProgress] = useState(0);
@@ -63,7 +71,7 @@ export const ArticleReader: React.FC<ArticleReaderProps> = ({
   }, []);
 
   const handleShare = async () => {
-    const shareUrl = `${window.location.origin}/#article-${article.id}`;
+    const shareUrl = `${window.location.origin}/#story/${article.id}`;
     try {
       if (navigator.clipboard && navigator.clipboard.writeText) {
         await navigator.clipboard.writeText(shareUrl);
@@ -84,6 +92,11 @@ export const ArticleReader: React.FC<ArticleReaderProps> = ({
         : 'text-[17px] leading-[1.78]';
 
   const fontClass = readerFont === 'serif' ? 'font-editorial' : 'font-sans';
+  const nextArticle = relatedArticles[0];
+  const safeSourceUrl = sanitizeUrl(article.sourceUrl);
+  const validCitations = (article.citations ?? [])
+    .map((c) => ({ title: c.title, url: sanitizeUrl(c.url) }))
+    .filter((c) => c.url.length > 0);
 
   return (
     <div className="min-h-screen bg-white dark:bg-slate-950 transition-colors pb-24 md:pb-16">
@@ -99,7 +112,7 @@ export const ArticleReader: React.FC<ArticleReaderProps> = ({
       </div>
 
       {/* Reader Action Bar */}
-      <div className="border-b border-slate-200/80 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/60">
+      <div className="sticky top-[52px] md:top-16 z-10 border-b border-slate-200/80 dark:border-slate-800 bg-slate-50/95 dark:bg-slate-900/95 backdrop-blur-md">
         <div className="max-w-3xl mx-auto px-4 sm:px-6 py-2.5 flex items-center justify-between gap-3">
           <button
             type="button"
@@ -180,6 +193,18 @@ export const ArticleReader: React.FC<ArticleReaderProps> = ({
               <Bookmark className={`w-3.5 h-3.5 ${isSaved ? 'fill-current' : ''}`} />
               <span className="hidden sm:inline">{isSaved ? 'Saved' : 'Save'}</span>
             </button>
+
+            {canDelete && onDeleteArticle && (
+              <button
+                type="button"
+                onClick={() => onDeleteArticle(article.id)}
+                className="min-h-[38px] min-w-[38px] px-2.5 inline-flex items-center justify-center rounded-lg border border-rose-200 dark:border-rose-900 bg-white dark:bg-slate-800 text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/50 transition-colors shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-500"
+                aria-label="Delete published story"
+                title="Delete from cloud database"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+              </button>
+            )}
           </div>
         </div>
       </div>
@@ -191,6 +216,18 @@ export const ArticleReader: React.FC<ArticleReaderProps> = ({
             <span className="text-sky-600 dark:text-sky-400 font-semibold">
               {article.category}
             </span>
+            {article.sourceType === 'live_rss' && (
+              <>
+                <span aria-hidden="true">·</span>
+                <span>Live RSS Wire</span>
+              </>
+            )}
+            {article.sourceType === 'web_briefing' && (
+              <>
+                <span aria-hidden="true">·</span>
+                <span>Grounded Web Briefing</span>
+              </>
+            )}
             {article.subtopics.map((sub) => (
               <React.Fragment key={sub}>
                 <span aria-hidden="true">·</span>
@@ -244,7 +281,9 @@ export const ArticleReader: React.FC<ArticleReaderProps> = ({
         </figure>
 
         {/* Body Prose (constrained to optimal 65ch reading column) */}
-        <div className={`max-w-2xl mx-auto space-y-5 text-slate-800 dark:text-slate-200 ${fontClass} ${sizeClass}`}>
+        <div
+          className={`max-w-2xl mx-auto space-y-5 text-slate-800 dark:text-slate-200 ${fontClass} ${sizeClass}`}
+        >
           {article.body.map((paragraph, idx) => (
             <React.Fragment key={idx}>
               <p
@@ -266,13 +305,103 @@ export const ArticleReader: React.FC<ArticleReaderProps> = ({
             </React.Fragment>
           ))}
         </div>
+
+        {/* Verified Source Links & Citations */}
+        {(safeSourceUrl || validCitations.length > 0) && (
+          <div className="max-w-2xl mx-auto mt-10 pt-6 border-t border-slate-200 dark:border-slate-800">
+            <h2 className="text-sm font-bold text-slate-900 dark:text-slate-100 mb-3">
+              Sources & Original Reporting
+            </h2>
+            <div className="flex flex-col gap-2">
+              {validCitations.length > 0 ? (
+                validCitations.map((cite) => (
+                  <a
+                    key={cite.url}
+                    href={cite.url}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="group flex items-center justify-between gap-3 px-4 py-3 rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 hover:border-sky-400 dark:hover:border-sky-600 transition-colors"
+                  >
+                    <span className="text-sm font-medium text-slate-800 dark:text-slate-200 group-hover:text-sky-600 dark:group-hover:text-sky-400 truncate">
+                      {cite.title || cite.url}
+                    </span>
+                    <ExternalLink className="w-4 h-4 text-slate-400 group-hover:text-sky-500 shrink-0" />
+                  </a>
+                ))
+              ) : (
+                <a
+                  href={safeSourceUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="group inline-flex items-center justify-between gap-3 px-4 py-3 rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 hover:border-sky-400 dark:hover:border-sky-600 transition-colors"
+                >
+                  <span className="text-sm font-medium text-slate-800 dark:text-slate-200 group-hover:text-sky-600 dark:group-hover:text-sky-400">
+                    Read original report at {article.sourceName || 'Publisher'}
+                  </span>
+                  <ExternalLink className="w-4 h-4 text-slate-400 group-hover:text-sky-500 shrink-0" />
+                </a>
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* Story Metadata & Filing Details */}
+        <dl className="max-w-2xl mx-auto mt-10 pt-6 border-t border-slate-200 dark:border-slate-800 grid grid-cols-2 sm:grid-cols-4 gap-4 text-xs">
+          <div>
+            <dt className="text-slate-500 dark:text-slate-400">Desk</dt>
+            <dd className="font-semibold text-slate-900 dark:text-slate-100 mt-0.5">
+              {article.category}
+            </dd>
+          </div>
+          <div>
+            <dt className="text-slate-500 dark:text-slate-400">Byline</dt>
+            <dd className="font-semibold text-slate-900 dark:text-slate-100 mt-0.5">
+              {article.author.name}
+            </dd>
+          </div>
+          <div>
+            <dt className="text-slate-500 dark:text-slate-400">Published</dt>
+            <dd className="font-semibold text-slate-900 dark:text-slate-100 mt-0.5 tabular-nums">
+              {article.publishedAt}
+            </dd>
+          </div>
+          <div>
+            <dt className="text-slate-500 dark:text-slate-400">Edition</dt>
+            <dd className="font-semibold text-slate-900 dark:text-slate-100 mt-0.5">
+              {article.isCloud ? 'Cloud Published' : article.sourceType === 'live_rss' ? 'Live RSS' : 'Curated'}
+            </dd>
+          </div>
+        </dl>
+
+        {/* Bottom Story Continuation Controls */}
+        <div className="max-w-2xl mx-auto mt-8 pt-6 border-t border-slate-200 dark:border-slate-800 flex items-center justify-between gap-4">
+          <button
+            type="button"
+            onClick={onBack}
+            className="min-h-[42px] px-4 py-2 rounded-xl border border-slate-200 dark:border-slate-700 text-sm font-semibold text-slate-700 dark:text-slate-200 hover:border-sky-400 inline-flex items-center gap-2 transition-colors"
+          >
+            <ArrowLeft className="w-4 h-4" />
+            All Stories
+          </button>
+
+          {nextArticle && (
+            <button
+              type="button"
+              onClick={() => onOpenArticle(nextArticle.id)}
+              className="min-h-[42px] px-4 py-2 rounded-xl bg-sky-600 hover:bg-sky-700 text-white text-sm font-semibold inline-flex items-center gap-2 transition-colors"
+            >
+              <span>Next Story</span>
+              <ArrowRight className="w-4 h-4" />
+            </button>
+          )}
+        </div>
       </article>
 
       {/* Related Stories */}
       {relatedArticles.length > 0 && (
         <section
           aria-label="Related stories"
-          className="max-w-3xl mx-auto px-4 sm:px-6 mt-14 pt-8 border-t border-slate-200 dark:border-slate-800"
+          className="max-w-3xl mx-auto px-4 sm:px-6 mt-12 pt-8 border-t border-slate-200 dark:border-slate-800"
         >
           <h2 className="text-lg font-bold text-slate-900 dark:text-slate-100 mb-4">
             Continue Reading

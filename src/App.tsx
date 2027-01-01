@@ -1,5 +1,6 @@
-import React, { useEffect, useMemo, useState } from 'react';
-import { Check, Moon, Plus, Sun } from 'lucide-react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { Check, Loader2, Moon, Plus, RefreshCw, Sun } from 'lucide-react';
+import { onAuthStateChanged, type User } from 'firebase/auth';
 import {
   CATEGORY_TABS,
   INITIAL_ARTICLES,
@@ -7,12 +8,28 @@ import {
 } from './data/articles';
 import {
   NavTab,
+  NewsArticle,
   NewsCategory,
   NewsNotification,
   ReaderFont,
   ReaderTextSize,
+  RssFeedInfo,
   ThemeMode,
 } from './types/news';
+import {
+  auth,
+  deleteCloudArticle,
+  fetchPublishedArticles,
+  fetchUserPreferences,
+  fetchUserSavedIds,
+  isUserAdmin,
+  publishArticleToCloud,
+  saveUserBookmark,
+  saveUserPreferences,
+  signInWithGoogle,
+  signOutUser,
+  testConnection,
+} from './lib/firebase';
 import { Header } from './components/Header';
 import { BottomNav } from './components/BottomNav';
 import { FeaturedCarousel } from './components/FeaturedCarousel';
@@ -23,6 +40,7 @@ import { NotificationsDrawer } from './components/NotificationsDrawer';
 import { CategoriesView } from './components/CategoriesView';
 import { SavedView } from './components/SavedView';
 import { ProfileView } from './components/ProfileView';
+import { StudioView } from './components/StudioView';
 
 const STORAGE_KEYS = {
   theme: 'newspro_theme_v1',
@@ -31,6 +49,8 @@ const STORAGE_KEYS = {
   followed: 'newspro_followed_v1',
   font: 'newspro_font_v1',
   textSize: 'newspro_text_size_v1',
+  enabledFeeds: 'newspro_enabled_feeds_v1',
+  autoRefresh: 'newspro_auto_refresh_v1',
 };
 
 function readJsonStorage<T>(key: string, fallback: T): T {
@@ -47,11 +67,55 @@ export default function App() {
   const [activeTab, setActiveTab] = useState<NavTab>('home');
   const [selectedCategory, setSelectedCategory] =
     useState<NewsCategory>('Trending');
-  const [sortOrder, setSortOrder] = useState<'popular' | 'latest'>('popular');
-  const [openArticleId, setOpenArticleId] = useState<string | null>(null);
+  const [sortOrder, setSortOrder] = useState<'popular' | 'latest'>('latest');
+  const [sourceFilter, setSourceFilter] = useState<'all' | 'live' | 'cloud'>('all');
   const [isSearchOpen, setIsSearchOpen] = useState(false);
   const [isNotificationsOpen, setIsNotificationsOpen] = useState(false);
 
+  // Firebase Auth state
+  const [user, setUser] = useState<User | null>(null);
+  const [authReady, setAuthReady] = useState(false);
+
+  // Dynamic articles layers: Firestore cloud + NewsAPI + live RSS + live web briefings + curated editorial
+  const [cloudArticles, setCloudArticles] = useState<NewsArticle[]>([]);
+  const [liveRssArticles, setLiveRssArticles] = useState<NewsArticle[]>([]);
+  const [newsApiArticles, setNewsApiArticles] = useState<NewsArticle[]>([]);
+  const [briefingArticlesCache, setBriefingArticlesCache] = useState<NewsArticle[]>([]);
+
+  // Live RSS feed configuration
+  const [feedsCatalog, setFeedsCatalog] = useState<RssFeedInfo[]>([]);
+  const [enabledFeedIds, setEnabledFeedIds] = useState<string[]>(() =>
+    readJsonStorage<string[]>(STORAGE_KEYS.enabledFeeds, [
+      'bbc-africa',
+      'bbc-world',
+      'bbc-business',
+      'bbc-tech',
+      'bbc-sport',
+      'allafrica-zimbabwe',
+    ])
+  );
+  const [autoRefreshEnabled, setAutoRefreshEnabled] = useState<boolean>(() =>
+    readJsonStorage<boolean>(STORAGE_KEYS.autoRefresh, true)
+  );
+  const [rssSyncing, setRssSyncing] = useState(false);
+  const [rssError, setRssError] = useState<string | null>(null);
+  const [lastRssSyncAt, setLastRssSyncAt] = useState<number | null>(null);
+
+  // NewsAPI sync state (configured strictly via server env NEWS_API_KEY)
+  const [newsApiConfigured, setNewsApiConfigured] = useState(false);
+  const [newsApiSyncing, setNewsApiSyncing] = useState(false);
+  const [newsApiError, setNewsApiError] = useState<string | null>(null);
+  const [lastNewsApiSyncAt, setLastNewsApiSyncAt] = useState<number | null>(null);
+
+  const [openArticleId, setOpenArticleId] = useState<string | null>(() => {
+    const hash = window.location.hash;
+    if (hash.startsWith('#story/')) {
+      return hash.slice('#story/'.length) || null;
+    }
+    return null;
+  });
+
+  // Preferences & Library
   const [themeMode, setThemeMode] = useState<ThemeMode>(() =>
     readJsonStorage<ThemeMode>(STORAGE_KEYS.theme, 'light')
   );
@@ -84,6 +148,256 @@ export default function App() {
     INITIAL_NOTIFICATIONS
   );
 
+  // Merge all articles cleanly (deduped by id, preferring cloud -> briefing -> NewsAPI -> live RSS -> curated)
+  const allArticles = useMemo(() => {
+    const map = new Map<string, NewsArticle>();
+    for (const a of INITIAL_ARTICLES) map.set(a.id, a);
+    for (const a of liveRssArticles) map.set(a.id, a);
+    for (const a of newsApiArticles) map.set(a.id, a);
+    for (const a of briefingArticlesCache) map.set(a.id, a);
+    for (const a of cloudArticles) map.set(a.id, a);
+    return Array.from(map.values());
+  }, [cloudArticles, liveRssArticles, newsApiArticles, briefingArticlesCache]);
+
+  // Sync URL hash for browser Back/Forward
+  useEffect(() => {
+    const syncFromHash = () => {
+      const hash = window.location.hash;
+      if (hash.startsWith('#story/')) {
+        setOpenArticleId(hash.slice('#story/'.length) || null);
+      } else {
+        setOpenArticleId(null);
+      }
+    };
+    window.addEventListener('hashchange', syncFromHash);
+    return () => window.removeEventListener('hashchange', syncFromHash);
+  }, []);
+
+  const navigateToArticle = (articleId: string | null) => {
+    setOpenArticleId(articleId);
+    const targetHash = articleId ? `#story/${articleId}` : '';
+    if (window.location.hash !== targetHash) {
+      if (targetHash) {
+        window.location.hash = targetHash;
+      } else {
+        window.history.pushState(
+          null,
+          '',
+          window.location.pathname + window.location.search
+        );
+      }
+    }
+  };
+
+  // Startup Firestore connection check + Auth listener
+  useEffect(() => {
+    testConnection();
+    const unsub = onAuthStateChanged(auth, async (nextUser) => {
+      setUser(nextUser);
+      setAuthReady(true);
+      if (nextUser && nextUser.emailVerified) {
+        try {
+          const [cloudSaved, cloudPrefs] = await Promise.all([
+            fetchUserSavedIds(nextUser.uid),
+            fetchUserPreferences(nextUser.uid),
+          ]);
+          if (cloudSaved.length > 0) {
+            setSavedList((prev) => Array.from(new Set([...cloudSaved, ...prev])));
+          }
+          if (cloudPrefs) {
+            setThemeMode(cloudPrefs.themeMode);
+            setReaderFont(cloudPrefs.readerFont);
+            setReaderTextSize(cloudPrefs.readerTextSize);
+            if (cloudPrefs.followedTopics.length > 0) {
+              setFollowedList(cloudPrefs.followedTopics);
+            }
+          }
+        } catch (err) {
+          console.error('Could not sync user profile:', err);
+        }
+      }
+    });
+    return () => unsub();
+  }, []);
+
+  // Load published cloud articles from Firestore once on startup
+  useEffect(() => {
+    let active = true;
+    fetchPublishedArticles()
+      .then((items) => {
+        if (active) setCloudArticles(items);
+      })
+      .catch((err) => {
+        console.error('Could not load cloud articles:', err);
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  // Load RSS feed catalog & NewsAPI availability from Express backend
+  useEffect(() => {
+    let active = true;
+    fetch('/api/live/feeds')
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (!active || !data) return;
+        if (Array.isArray(data.feeds)) {
+          setFeedsCatalog(data.feeds as RssFeedInfo[]);
+        }
+        setNewsApiConfigured(Boolean(data.newsApiConfigured));
+      })
+      .catch(() => {
+        // Non-fatal; app remains usable with curated & cloud stories
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const syncLiveRss = useCallback(
+    async (force = false) => {
+      setRssSyncing(true);
+      setRssError(null);
+      try {
+        const res = await fetch('/api/live/rss', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            feedIds: enabledFeedIds,
+            force,
+          }),
+        });
+        const data = await res.json();
+        if (!res.ok) {
+          throw new Error(data.error || 'Could not sync live news feeds.');
+        }
+        const incoming = Array.isArray(data.articles)
+          ? (data.articles as NewsArticle[])
+          : [];
+        setLiveRssArticles(incoming);
+        setLastRssSyncAt(typeof data.fetchedAt === 'number' ? data.fetchedAt : Date.now());
+        if (Array.isArray(data.failedFeeds) && data.failedFeeds.length > 0) {
+          setRssError(`Some wires did not respond: ${data.failedFeeds.join(', ')}`);
+        }
+        if (incoming.length > 0) {
+          setNotifications((prev) => {
+            const top = incoming[0];
+            if (prev.some((n) => n.articleId === top.id)) return prev;
+            return [
+              {
+                id: `live-${top.id}`,
+                articleId: top.id,
+                title: `${top.sourceName || 'Live Wire'}: ${top.title}`,
+                category: top.category,
+                timeAgo: 'Just now',
+                unread: true,
+              },
+              ...prev.slice(0, 6),
+            ];
+          });
+        }
+      } catch (err) {
+        setRssError(err instanceof Error ? err.message : 'Unable to reach live feed server.');
+      } finally {
+        setRssSyncing(false);
+      }
+    },
+    [enabledFeedIds]
+  );
+
+  const syncNewsApi = useCallback(
+    async (options?: {
+      category?: NewsCategory;
+      query?: string;
+      pageSize?: number;
+      force?: boolean;
+    }): Promise<number> => {
+      setNewsApiSyncing(true);
+      setNewsApiError(null);
+      try {
+        const res = await fetch('/api/live/newsapi', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            category: options?.category ?? 'Trending',
+            query: options?.query ?? '',
+            pageSize: options?.pageSize ?? 12,
+            force: Boolean(options?.force),
+          }),
+        });
+        const data = await res.json();
+        if (!res.ok) {
+          throw new Error(data.error || 'Could not sync headlines from NewsAPI.');
+        }
+        const incoming = Array.isArray(data.articles)
+          ? (data.articles as NewsArticle[])
+          : [];
+        setNewsApiArticles((prev) => {
+          if (options?.query || (options?.category && options.category !== 'Trending')) {
+            const map = new Map<string, NewsArticle>();
+            for (const a of prev) map.set(a.id, a);
+            for (const a of incoming) map.set(a.id, a);
+            return Array.from(map.values()).sort(
+              (a, b) => b.publishedTimestamp - a.publishedTimestamp
+            );
+          }
+          return incoming;
+        });
+        setLastNewsApiSyncAt(
+          typeof data.fetchedAt === 'number' ? data.fetchedAt : Date.now()
+        );
+        if (incoming.length > 0) {
+          setNotifications((prev) => {
+            const top = incoming[0];
+            if (prev.some((n) => n.articleId === top.id)) return prev;
+            return [
+              {
+                id: `newsapi-${top.id}`,
+                articleId: top.id,
+                title: `${top.sourceName || 'NewsAPI'}: ${top.title}`,
+                category: top.category,
+                timeAgo: 'Just now',
+                unread: true,
+              },
+              ...prev.slice(0, 6),
+            ];
+          });
+        }
+        return incoming.length;
+      } catch (err) {
+        setNewsApiError(
+          err instanceof Error ? err.message : 'Unable to reach NewsAPI sync endpoint.'
+        );
+        return 0;
+      } finally {
+        setNewsApiSyncing(false);
+      }
+    },
+    []
+  );
+
+  // Automatic initial live RSS sync + 15-minute background refresh
+  useEffect(() => {
+    syncLiveRss(false);
+    if (!autoRefreshEnabled) return;
+    const interval = window.setInterval(() => {
+      syncLiveRss(false);
+    }, 15 * 60 * 1000);
+    return () => window.clearInterval(interval);
+  }, [autoRefreshEnabled, syncLiveRss]);
+
+  // Automatic NewsAPI sync + 15-minute background refresh when configured on server
+  useEffect(() => {
+    if (!newsApiConfigured) return;
+    syncNewsApi({ category: 'Trending', pageSize: 12, force: false });
+    if (!autoRefreshEnabled) return;
+    const interval = window.setInterval(() => {
+      syncNewsApi({ category: 'Trending', pageSize: 12, force: false });
+    }, 15 * 60 * 1000);
+    return () => window.clearInterval(interval);
+  }, [autoRefreshEnabled, newsApiConfigured, syncNewsApi]);
+
   // Sync Tailwind dark class on <html>
   useEffect(() => {
     const root = document.documentElement;
@@ -102,6 +416,7 @@ export default function App() {
     applyTheme(themeMode === 'dark');
   }, [themeMode]);
 
+  // Persist local preferences & feed toggles
   useEffect(() => {
     try {
       window.localStorage.setItem(STORAGE_KEYS.theme, JSON.stringify(themeMode));
@@ -119,8 +434,16 @@ export default function App() {
         STORAGE_KEYS.textSize,
         JSON.stringify(readerTextSize)
       );
+      window.localStorage.setItem(
+        STORAGE_KEYS.enabledFeeds,
+        JSON.stringify(enabledFeedIds)
+      );
+      window.localStorage.setItem(
+        STORAGE_KEYS.autoRefresh,
+        JSON.stringify(autoRefreshEnabled)
+      );
     } catch {
-      // Ignore storage quota errors
+      // Ignore quota errors
     }
   }, [
     themeMode,
@@ -129,7 +452,25 @@ export default function App() {
     followedList,
     readerFont,
     readerTextSize,
+    enabledFeedIds,
+    autoRefreshEnabled,
   ]);
+
+  // Persist signed-in user preferences to Firestore (debounced)
+  useEffect(() => {
+    if (!authReady || !user || !user.emailVerified) return;
+    const timer = window.setTimeout(() => {
+      saveUserPreferences(user.uid, {
+        themeMode,
+        readerFont,
+        readerTextSize,
+        followedTopics: followedList,
+      }).catch(() => {
+        // Logged via handleFirestoreError
+      });
+    }, 1200);
+    return () => window.clearTimeout(timer);
+  }, [authReady, user, themeMode, readerFont, readerTextSize, followedList]);
 
   const savedIds = useMemo(() => new Set(savedList), [savedList]);
   const followedTopics = useMemo(() => new Set(followedList), [followedList]);
@@ -138,21 +479,31 @@ export default function App() {
     [notifications]
   );
 
-  const featuredArticles = useMemo(
-    () => INITIAL_ARTICLES.filter((a) => a.isFeatured),
-    []
-  );
+  const featuredArticles = useMemo(() => {
+    const featured = allArticles.filter((a) => a.isFeatured);
+    return featured.length > 0 ? featured.slice(0, 6) : INITIAL_ARTICLES.slice(0, 5);
+  }, [allArticles]);
 
-  const briefingArticles = useMemo(
-    () => INITIAL_ARTICLES.slice(1, 5),
-    []
-  );
+  const briefingSidebarArticles = useMemo(() => {
+    const fresh = allArticles.filter(
+      (a) => a.isCloud || a.sourceType === 'live_rss' || a.sourceType === 'web_briefing'
+    );
+    return (fresh.length >= 4 ? fresh : allArticles).slice(0, 4);
+  }, [allArticles]);
 
   const feedArticles = useMemo(() => {
-    const base =
+    let base =
       selectedCategory === 'Trending'
-        ? INITIAL_ARTICLES
-        : INITIAL_ARTICLES.filter((a) => a.category === selectedCategory);
+        ? allArticles
+        : allArticles.filter((a) => a.category === selectedCategory);
+
+    if (sourceFilter === 'live') {
+      base = base.filter(
+        (a) => a.sourceType === 'live_rss' || a.sourceType === 'web_briefing'
+      );
+    } else if (sourceFilter === 'cloud') {
+      base = base.filter((a) => Boolean(a.isCloud));
+    }
 
     return [...base].sort((a, b) => {
       if (sortOrder === 'latest') {
@@ -160,42 +511,42 @@ export default function App() {
       }
       return b.viewsCount - a.viewsCount;
     });
-  }, [selectedCategory, sortOrder]);
+  }, [allArticles, selectedCategory, sortOrder, sourceFilter]);
 
   const savedArticles = useMemo(
     () =>
       savedList
-        .map((id) => INITIAL_ARTICLES.find((a) => a.id === id))
+        .map((id) => allArticles.find((a) => a.id === id))
         .filter((a): a is NonNullable<typeof a> => Boolean(a)),
-    [savedList]
+    [savedList, allArticles]
   );
 
   const historyArticles = useMemo(
     () =>
       historyList
-        .map((id) => INITIAL_ARTICLES.find((a) => a.id === id))
+        .map((id) => allArticles.find((a) => a.id === id))
         .filter((a): a is NonNullable<typeof a> => Boolean(a)),
-    [historyList]
+    [historyList, allArticles]
   );
 
   const activeArticle = useMemo(
-    () => INITIAL_ARTICLES.find((a) => a.id === openArticleId) ?? null,
-    [openArticleId]
+    () => allArticles.find((a) => a.id === openArticleId) ?? null,
+    [allArticles, openArticleId]
   );
 
   const relatedArticles = useMemo(() => {
     if (!activeArticle) return [];
-    const sameCategory = INITIAL_ARTICLES.filter(
+    const sameCategory = allArticles.filter(
       (a) => a.id !== activeArticle.id && a.category === activeArticle.category
     );
-    const others = INITIAL_ARTICLES.filter(
+    const others = allArticles.filter(
       (a) => a.id !== activeArticle.id && a.category !== activeArticle.category
     );
     return [...sameCategory, ...others].slice(0, 3);
-  }, [activeArticle]);
+  }, [activeArticle, allArticles]);
 
   const handleOpenArticle = (articleId: string) => {
-    setOpenArticleId(articleId);
+    navigateToArticle(articleId);
     setHistoryList((prev) => [
       articleId,
       ...prev.filter((id) => id !== articleId),
@@ -203,11 +554,18 @@ export default function App() {
   };
 
   const handleToggleSave = (articleId: string) => {
+    const isCurrentlySaved = savedList.includes(articleId);
     setSavedList((prev) =>
-      prev.includes(articleId)
+      isCurrentlySaved
         ? prev.filter((id) => id !== articleId)
         : [articleId, ...prev]
     );
+    const targetArticle = allArticles.find((a) => a.id === articleId);
+    if (user && user.emailVerified && targetArticle) {
+      saveUserBookmark(user.uid, targetArticle, !isCurrentlySaved).catch(() => {
+        // Error logged by helper
+      });
+    }
   };
 
   const handleToggleFollow = (topic: Exclude<NewsCategory, 'Trending'>) => {
@@ -216,21 +574,60 @@ export default function App() {
     );
   };
 
+  const handleToggleFeed = (feedId: string) => {
+    setEnabledFeedIds((prev) =>
+      prev.includes(feedId)
+        ? prev.length > 1
+          ? prev.filter((id) => id !== feedId)
+          : prev
+        : [...prev, feedId]
+    );
+  };
+
+  const handlePublishArticle = async (article: NewsArticle): Promise<NewsArticle> => {
+    if (!user) {
+      throw new Error('Please sign in with Google to publish.');
+    }
+    const saved = await publishArticleToCloud(article, user);
+    setCloudArticles((prev) => [saved, ...prev.filter((a) => a.id !== saved.id)]);
+    return saved;
+  };
+
+  const handleDeleteCloudArticle = async (articleId: string): Promise<void> => {
+    await deleteCloudArticle(articleId);
+    setCloudArticles((prev) => prev.filter((a) => a.id !== articleId));
+    if (openArticleId === articleId) {
+      navigateToArticle(null);
+    }
+  };
+
+  const handleMergeBriefingArticles = (articles: NewsArticle[]) => {
+    setBriefingArticlesCache((prev) => {
+      const map = new Map<string, NewsArticle>();
+      for (const a of prev) map.set(a.id, a);
+      for (const a of articles) map.set(a.id, a);
+      return Array.from(map.values()).sort(
+        (a, b) => b.publishedTimestamp - a.publishedTimestamp
+      );
+    });
+  };
+
   const handleSelectTab = (tab: NavTab) => {
-    setOpenArticleId(null);
+    navigateToArticle(null);
     setActiveTab(tab);
     window.scrollTo({ top: 0, behavior: 'auto' });
   };
 
   const handleLogoClick = () => {
-    setOpenArticleId(null);
+    navigateToArticle(null);
     setActiveTab('home');
     setSelectedCategory('Trending');
+    setSourceFilter('all');
     window.scrollTo({ top: 0, behavior: 'auto' });
   };
 
   const handleSelectCategory = (category: NewsCategory) => {
-    setOpenArticleId(null);
+    navigateToArticle(null);
     setActiveTab('home');
     setSelectedCategory(category);
   };
@@ -251,6 +648,12 @@ export default function App() {
     handleOpenArticle(notif.articleId);
   };
 
+  const canDeleteActive = Boolean(
+    activeArticle?.isCloud &&
+      user &&
+      (isUserAdmin(user) || activeArticle.authorUid === user.uid)
+  );
+
   return (
     <div className="min-h-screen flex flex-col bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 transition-colors">
       <Header
@@ -269,20 +672,54 @@ export default function App() {
             relatedArticles={relatedArticles}
             isSaved={savedIds.has(activeArticle.id)}
             savedIds={savedIds}
+            canDelete={canDeleteActive}
             readerFont={readerFont}
             readerTextSize={readerTextSize}
             onChangeFont={setReaderFont}
             onChangeTextSize={setReaderTextSize}
-            onBack={() => setOpenArticleId(null)}
+            onBack={() => navigateToArticle(null)}
             onToggleSave={handleToggleSave}
+            onDeleteArticle={handleDeleteCloudArticle}
             onOpenArticle={handleOpenArticle}
           />
         ) : activeTab === 'categories' ? (
           <CategoriesView
-            articles={INITIAL_ARTICLES}
+            articles={allArticles}
             followedTopics={followedTopics}
             onToggleFollow={handleToggleFollow}
             onBrowseCategory={handleSelectCategory}
+          />
+        ) : activeTab === 'studio' ? (
+          <StudioView
+            user={user}
+            authReady={authReady}
+            feeds={feedsCatalog}
+            enabledFeedIds={enabledFeedIds}
+            autoRefreshEnabled={autoRefreshEnabled}
+            lastRssSyncAt={lastRssSyncAt}
+            rssSyncing={rssSyncing}
+            rssError={rssError}
+            liveRssArticles={liveRssArticles}
+            newsApiConfigured={newsApiConfigured}
+            newsApiSyncing={newsApiSyncing}
+            newsApiError={newsApiError}
+            lastNewsApiSyncAt={lastNewsApiSyncAt}
+            newsApiArticles={newsApiArticles}
+            cloudArticles={cloudArticles}
+            onSignIn={async () => {
+              await signInWithGoogle();
+            }}
+            onSignOut={async () => {
+              await signOutUser();
+            }}
+            onToggleFeed={handleToggleFeed}
+            onToggleAutoRefresh={setAutoRefreshEnabled}
+            onSyncRss={syncLiveRss}
+            onSyncNewsApi={syncNewsApi}
+            onPublishArticle={handlePublishArticle}
+            onDeleteCloudArticle={handleDeleteCloudArticle}
+            onOpenArticle={handleOpenArticle}
+            onMergeBriefingArticles={handleMergeBriefingArticles}
           />
         ) : activeTab === 'saved' ? (
           <SavedView
@@ -298,12 +735,19 @@ export default function App() {
           />
         ) : activeTab === 'profile' ? (
           <ProfileView
+            user={user}
             themeMode={themeMode}
             readerFont={readerFont}
             readerTextSize={readerTextSize}
             savedCount={savedList.length}
             historyCount={historyList.length}
             followedTopics={followedTopics}
+            onSignIn={async () => {
+              await signInWithGoogle();
+            }}
+            onSignOut={async () => {
+              await signOutUser();
+            }}
             onChangeTheme={setThemeMode}
             onChangeFont={setReaderFont}
             onChangeTextSize={setReaderTextSize}
@@ -367,7 +811,7 @@ export default function App() {
               {selectedCategory === 'Trending' ? (
                 <FeaturedCarousel
                   featuredArticles={featuredArticles}
-                  briefingArticles={briefingArticles}
+                  briefingArticles={briefingSidebarArticles}
                   onOpenArticle={handleOpenArticle}
                 />
               ) : (
@@ -409,60 +853,139 @@ export default function App() {
 
               {/* Popular Posts / Section Feed */}
               <section aria-label="Article feed">
-                <div className="flex items-center justify-between gap-4 mb-4">
-                  <div className="relative pb-1.5">
-                    <h2 className="text-lg sm:text-xl font-bold text-slate-900 dark:text-slate-50">
-                      {selectedCategory === 'Trending'
-                        ? 'Popular Posts'
-                        : `Latest in ${selectedCategory}`}
-                    </h2>
-                    <span
-                      className="absolute left-0 bottom-0 w-10 h-0.5 bg-sky-600 dark:bg-sky-400 rounded-full"
-                      aria-hidden="true"
-                    />
+                <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
+                  <div className="flex items-center gap-4">
+                    <div className="relative pb-1.5">
+                      <h2 className="text-lg sm:text-xl font-bold text-slate-900 dark:text-slate-50">
+                        {selectedCategory === 'Trending'
+                          ? 'Popular Posts'
+                          : `Latest in ${selectedCategory}`}
+                      </h2>
+                      <span
+                        className="absolute left-0 bottom-0 w-10 h-0.5 bg-sky-600 dark:bg-sky-400 rounded-full"
+                        aria-hidden="true"
+                      />
+                    </div>
+
+                    <button
+                      type="button"
+                      disabled={rssSyncing || newsApiSyncing}
+                      onClick={() => {
+                        syncLiveRss(true);
+                        if (newsApiConfigured) {
+                          syncNewsApi({
+                            category: selectedCategory,
+                            pageSize: 12,
+                            force: true,
+                          });
+                        }
+                      }}
+                      className="inline-flex items-center gap-1.5 text-xs font-medium text-sky-600 dark:text-sky-400 hover:text-sky-700 dark:hover:text-sky-300 disabled:opacity-60 whitespace-nowrap"
+                      title="Fetch latest headlines from connected live sources"
+                    >
+                      {rssSyncing || newsApiSyncing ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      ) : (
+                        <RefreshCw className="w-3.5 h-3.5" />
+                      )}
+                      <span>
+                        {rssSyncing || newsApiSyncing
+                          ? 'Syncing...'
+                          : lastRssSyncAt || lastNewsApiSyncAt
+                            ? 'Refresh Live'
+                            : 'Load Live'}
+                      </span>
+                    </button>
                   </div>
 
-                  <div
-                    className="inline-flex items-center p-0.5 bg-slate-200/70 dark:bg-slate-800 rounded-lg"
-                    role="group"
-                    aria-label="Sort articles"
-                  >
-                    <button
-                      type="button"
-                      onClick={() => setSortOrder('popular')}
-                      className={`px-3 py-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap ${
-                        sortOrder === 'popular'
-                          ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs'
-                          : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
-                      }`}
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <div
+                      className="inline-flex items-center p-0.5 bg-slate-200/70 dark:bg-slate-800 rounded-lg"
+                      role="group"
+                      aria-label="Filter by source"
                     >
-                      Popular
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setSortOrder('latest')}
-                      className={`px-3 py-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap ${
-                        sortOrder === 'latest'
-                          ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs'
-                          : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
-                      }`}
+                      {(
+                        [
+                          { id: 'all', label: 'All' },
+                          { id: 'live', label: 'Live Wire' },
+                          { id: 'cloud', label: 'Published' },
+                        ] as const
+                      ).map((opt) => (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          onClick={() => setSourceFilter(opt.id)}
+                          className={`px-2.5 py-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap ${
+                            sourceFilter === opt.id
+                              ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs'
+                              : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+                          }`}
+                        >
+                          {opt.label}
+                        </button>
+                      ))}
+                    </div>
+
+                    <div
+                      className="inline-flex items-center p-0.5 bg-slate-200/70 dark:bg-slate-800 rounded-lg"
+                      role="group"
+                      aria-label="Sort articles"
                     >
-                      Latest
-                    </button>
+                      <button
+                        type="button"
+                        onClick={() => setSortOrder('latest')}
+                        className={`px-3 py-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap ${
+                          sortOrder === 'latest'
+                            ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs'
+                            : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+                        }`}
+                      >
+                        Latest
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setSortOrder('popular')}
+                        className={`px-3 py-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap ${
+                          sortOrder === 'popular'
+                            ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs'
+                            : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+                        }`}
+                      >
+                        Popular
+                      </button>
+                    </div>
                   </div>
                 </div>
 
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-4 lg:gap-5">
-                  {feedArticles.map((article) => (
-                    <ArticleCard
-                      key={article.id}
-                      article={article}
-                      isSaved={savedIds.has(article.id)}
-                      onOpen={handleOpenArticle}
-                      onToggleSave={handleToggleSave}
-                    />
-                  ))}
-                </div>
+                {feedArticles.length === 0 ? (
+                  <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200/80 dark:border-slate-800 p-10 text-center">
+                    <p className="text-sm font-semibold text-slate-800 dark:text-slate-200">
+                      No stories match this filter yet.
+                    </p>
+                    <p className="text-xs text-slate-500 dark:text-slate-400 mt-1 mb-4">
+                      Try switching back to All sources or open Studio to fetch live briefings or publish original work.
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => handleSelectTab('studio')}
+                      className="min-h-[40px] px-4 py-2 rounded-xl bg-sky-600 hover:bg-sky-700 text-white text-xs font-semibold"
+                    >
+                      Open Live Studio
+                    </button>
+                  </div>
+                ) : (
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4 lg:gap-5">
+                    {feedArticles.map((article) => (
+                      <ArticleCard
+                        key={article.id}
+                        article={article}
+                        isSaved={savedIds.has(article.id)}
+                        onOpen={handleOpenArticle}
+                        onToggleSave={handleToggleSave}
+                      />
+                    ))}
+                  </div>
+                )}
               </section>
             </div>
           </>
@@ -471,7 +994,7 @@ export default function App() {
 
       <footer className="hidden md:block border-t border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 py-6 transition-colors">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 flex flex-col sm:flex-row items-center justify-between gap-4 text-xs text-slate-500 dark:text-slate-400">
-          <p>© 2027 NewsPro Editorial Network. Independent journalism and daily briefings.</p>
+          <p>© 2027 NewsPro Editorial Network. Live wires, grounded briefings, and original publishing.</p>
           <div className="flex items-center gap-5">
             <button
               type="button"
@@ -486,6 +1009,13 @@ export default function App() {
               className="hover:text-slate-900 dark:hover:text-slate-200 transition-colors"
             >
               Desks
+            </button>
+            <button
+              type="button"
+              onClick={() => handleSelectTab('studio')}
+              className="hover:text-slate-900 dark:hover:text-slate-200 transition-colors"
+            >
+              Live Studio
             </button>
             <button
               type="button"
@@ -513,7 +1043,7 @@ export default function App() {
 
       <SearchModal
         isOpen={isSearchOpen}
-        articles={INITIAL_ARTICLES}
+        articles={allArticles}
         onClose={() => setIsSearchOpen(false)}
         onSelectArticle={handleOpenArticle}
         onSelectCategory={handleSelectCategory}

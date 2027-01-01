@@ -72,6 +72,16 @@ function EditorialPlateSvg({
       accent: '#f59e0b',
       stroke: 'rgba(245, 158, 11, 0.18)',
     },
+    'literary-folio': {
+      bg: 'from-stone-900 via-zinc-900 to-rose-950',
+      accent: '#fb7185',
+      stroke: 'rgba(251, 113, 133, 0.18)',
+    },
+    'debate-podium': {
+      bg: 'from-slate-900 via-indigo-950 to-sky-950',
+      accent: '#818cf8',
+      stroke: 'rgba(129, 140, 248, 0.2)',
+    },
   };
 
   const palette = palettes[variant];
@@ -215,6 +225,26 @@ function EditorialPlateSvg({
               fillOpacity="0.12"
             />
             <circle cx="206" cy="176" r="5" fill={palette.accent} />
+          </g>
+        )}
+        {variant === 'literary-folio' && (
+          <g fill="none" stroke={palette.accent} strokeWidth="2">
+            <path d="M 96 76 Q 150 62 200 84 Q 250 62 304 76 L 304 220 Q 250 206 200 226 Q 150 206 96 220 Z" strokeOpacity="0.8" />
+            <line x1="200" y1="84" x2="200" y2="226" strokeOpacity="0.7" />
+            <line x1="120" y1="116" x2="176" y2="112" strokeOpacity="0.5" />
+            <line x1="120" y1="142" x2="176" y2="138" strokeOpacity="0.5" />
+            <line x1="224" y1="112" x2="280" y2="116" strokeOpacity="0.5" />
+            <line x1="224" y1="138" x2="280" y2="142" strokeOpacity="0.5" />
+          </g>
+        )}
+        {variant === 'debate-podium' && (
+          <g fill="none" stroke={palette.accent} strokeWidth="2">
+            <rect x="74" y="88" width="110" height="72" rx="14" strokeOpacity="0.8" />
+            <rect x="216" y="132" width="110" height="72" rx="14" strokeOpacity="0.8" />
+            <line x1="100" y1="116" x2="158" y2="116" strokeOpacity="0.6" />
+            <line x1="100" y1="134" x2="144" y2="134" strokeOpacity="0.45" />
+            <line x1="242" y1="160" x2="300" y2="160" strokeOpacity="0.6" />
+            <line x1="242" y1="178" x2="286" y2="178" strokeOpacity="0.45" />
           </g>
         )}
       </svg>
