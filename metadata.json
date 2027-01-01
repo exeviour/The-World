@@ -1,0 +1,6 @@
+{
+  "name": "NewsPro",
+  "description": "A clean, fast editorial news reader with curated topic feeds, featured story briefings, saved reading library, and dual light/dark reading modes.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
