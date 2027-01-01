@@ -81,6 +81,7 @@ export default function App() {
   const [liveRssArticles, setLiveRssArticles] = useState<NewsArticle[]>([]);
   const [newsApiArticles, setNewsApiArticles] = useState<NewsArticle[]>([]);
   const [briefingArticlesCache, setBriefingArticlesCache] = useState<NewsArticle[]>([]);
+  const [hydratedBodies, setHydratedBodies] = useState<Record<string, string[]>>({});
 
   // Live RSS feed configuration
   const [feedsCatalog, setFeedsCatalog] = useState<RssFeedInfo[]>([]);
@@ -156,8 +157,21 @@ export default function App() {
     for (const a of newsApiArticles) map.set(a.id, a);
     for (const a of briefingArticlesCache) map.set(a.id, a);
     for (const a of cloudArticles) map.set(a.id, a);
-    return Array.from(map.values());
-  }, [cloudArticles, liveRssArticles, newsApiArticles, briefingArticlesCache]);
+    return Array.from(map.values()).map((art) => {
+      const fullBody = hydratedBodies[art.id];
+      if (fullBody && fullBody.length >= 2) {
+        return {
+          ...art,
+          body: fullBody,
+          readMinutes: Math.max(
+            2,
+            Math.min(20, Math.ceil(fullBody.join(' ').length / 900) + 1)
+          ),
+        };
+      }
+      return art;
+    });
+  }, [cloudArticles, liveRssArticles, newsApiArticles, briefingArticlesCache, hydratedBodies]);
 
   // Sync URL hash for browser Back/Forward
   useEffect(() => {
@@ -601,6 +615,16 @@ export default function App() {
     }
   };
 
+  const handleArticleBodyLoaded = useCallback(
+    (articleId: string, paragraphs: string[]) => {
+      setHydratedBodies((prev) => ({
+        ...prev,
+        [articleId]: paragraphs,
+      }));
+    },
+    []
+  );
+
   const handleMergeBriefingArticles = (articles: NewsArticle[]) => {
     setBriefingArticlesCache((prev) => {
       const map = new Map<string, NewsArticle>();
@@ -681,6 +705,7 @@ export default function App() {
             onToggleSave={handleToggleSave}
             onDeleteArticle={handleDeleteCloudArticle}
             onOpenArticle={handleOpenArticle}
+            onArticleBodyLoaded={handleArticleBodyLoaded}
           />
         ) : activeTab === 'categories' ? (
           <CategoriesView

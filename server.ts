@@ -2,6 +2,8 @@ import 'dotenv/config';
 import express, { type Request, type Response } from 'express';
 import path from 'path';
 import fs from 'fs';
+import dns from 'node:dns/promises';
+import net from 'node:net';
 import { fileURLToPath } from 'url';
 import Parser from 'rss-parser';
 import { GoogleGenAI } from '@google/genai';
@@ -148,6 +150,7 @@ const rssParser = new Parser({
   },
   customFields: {
     item: [
+      ['content:encoded', 'contentEncoded'],
       ['media:thumbnail', 'mediaThumbnail'],
       ['media:content', 'mediaContent'],
     ],
@@ -160,10 +163,308 @@ const geminiClient = new GoogleGenAI({
   httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
 });
 
-// Lightweight in-memory caches (10 min TTL)
+// Lightweight in-memory caches (10 min TTL for feeds, 30 min TTL for extracted articles)
 const RSS_CACHE_TTL_MS = 10 * 60 * 1000;
+const ARTICLE_CACHE_TTL_MS = 30 * 60 * 1000;
 const rssCache = new Map<string, { fetchedAt: number; items: NormalizedArticlePayload[] }>();
 const newsApiCache = new Map<string, { fetchedAt: number; items: NormalizedArticlePayload[] }>();
+const knownArticleSources = new Map<
+  string,
+  { url: string; sourceName: string; title: string }
+>();
+const fullArticleCache = new Map<
+  string,
+  { fetchedAt: number; paragraphs: string[]; extracted: boolean; sourceName: string }
+>();
+
+const ALLOWED_PUBLISHER_HOSTS = [
+  'bbc.com',
+  'bbc.co.uk',
+  'theguardian.com',
+  'allafrica.com',
+  'reuters.com',
+  'apnews.com',
+  'cnbc.com',
+  'nbcnews.com',
+  'abcnews.go.com',
+  'cbsnews.com',
+  'espn.com',
+  'washingtonpost.com',
+  'nytimes.com',
+  'aljazeera.com',
+  'cnn.com',
+  'npr.org',
+  'dw.com',
+  'france24.com',
+  'bloomberg.com',
+  'forbes.com',
+  'techcrunch.com',
+  'theverge.com',
+  'wired.com',
+  'arstechnica.com',
+  'pagesix.com',
+  'yahoo.com',
+  'herald.co.zw',
+  'newsday.co.zw',
+  'zimlive.com',
+  'chronicle.co.zw',
+  'sundaymail.co.zw',
+];
+
+function registerKnownArticle(entry: NormalizedArticlePayload): void {
+  if (!entry.sourceUrl) return;
+  if (knownArticleSources.size >= 600) {
+    const oldestKey = knownArticleSources.keys().next().value;
+    if (oldestKey) knownArticleSources.delete(oldestKey);
+  }
+  knownArticleSources.set(entry.id, {
+    url: entry.sourceUrl,
+    sourceName: entry.sourceName,
+    title: entry.title,
+  });
+}
+
+function isAllowedPublisherHost(hostname: string): boolean {
+  const lower = hostname.toLowerCase();
+  return ALLOWED_PUBLISHER_HOSTS.some(
+    (allowed) => lower === allowed || lower.endsWith(`.${allowed}`)
+  );
+}
+
+function isPrivateOrReservedIp(rawIp: string): boolean {
+  const ip = rawIp.trim().toLowerCase();
+  const family = net.isIP(ip);
+  if (family === 4) {
+    const parts = ip.split('.').map(Number);
+    if (parts.length !== 4 || parts.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) {
+      return true;
+    }
+    const [a, b] = parts;
+    if (a === 0 || a === 10 || a === 127) return true;
+    if (a === 169 && b === 254) return true;
+    if (a === 172 && b >= 16 && b <= 31) return true;
+    if (a === 192 && b === 168) return true;
+    if (a === 100 && b >= 64 && b <= 127) return true;
+    if (a >= 224) return true;
+    return false;
+  }
+  if (family === 6) {
+    if (ip === '::1' || ip === '::' || ip.startsWith('fc') || ip.startsWith('fd') || ip.startsWith('fe8') || ip.startsWith('fe9') || ip.startsWith('fea') || ip.startsWith('feb') || ip.startsWith('ff')) {
+      return true;
+    }
+    if (ip.startsWith('::ffff:')) {
+      return isPrivateOrReservedIp(ip.slice('::ffff:'.length));
+    }
+    return false;
+  }
+  return true;
+}
+
+function decodeHtmlEntities(input: string): string {
+  return input
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/&amp;/gi, '&')
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;|&apos;|&rsquo;|&lsquo;/gi, "'")
+    .replace(/&rdquo;|&ldquo;/gi, '"')
+    .replace(/&mdash;/gi, '—')
+    .replace(/&ndash;/gi, '–')
+    .replace(/&hellip;/gi, '…')
+    .replace(/&lt;/gi, '<')
+    .replace(/&gt;/gi, '>')
+    .replace(/&#x([0-9a-fA-F]+);/g, (_m, hex) => {
+      const code = parseInt(hex, 16);
+      return Number.isFinite(code) && code > 0 && code < 0x110000 ? String.fromCodePoint(code) : '';
+    })
+    .replace(/&#(\d+);/g, (_m, dec) => {
+      const code = parseInt(dec, 10);
+      return Number.isFinite(code) && code > 0 && code < 0x110000 ? String.fromCodePoint(code) : '';
+    });
+}
+
+function extractParagraphsFromHtml(html: string): string[] {
+  const withoutNoise = html
+    .replace(/<!--[\s\S]*?-->/g, ' ')
+    .replace(/<(script|style|noscript|svg|iframe|nav|header|footer|aside|form|button|figure|figcaption)[^>]*>[\s\S]*?<\/\1>/gi, ' ');
+
+  const articleMatch = withoutNoise.match(/<article[^>]*>([\s\S]*?)<\/article>/i);
+  const mainMatch = withoutNoise.match(/<main[^>]*>([\s\S]*?)<\/main>/i);
+  const scope =
+    articleMatch && articleMatch[1].length > 400
+      ? articleMatch[1]
+      : mainMatch && mainMatch[1].length > 400
+        ? mainMatch[1]
+        : withoutNoise;
+
+  const noisePattern =
+    /^(cookie|accept all|manage preferences|sign up|subscribe|newsletter|advertisement|read more|follow us|share this|all rights reserved|copyright ©|terms of use|privacy policy|skip to content|log in|already a subscriber|get the latest|watch:|listen:|related topics|image source|image caption)/i;
+
+  const rawParagraphs = scope.match(/<p[^>]*>[\s\S]*?<\/p>/gi) ?? [];
+  const seen = new Set<string>();
+  const cleaned: string[] = [];
+
+  for (const pTag of rawParagraphs) {
+    const text = decodeHtmlEntities(pTag.replace(/<[^>]+>/g, ' '))
+      .replace(/\s+/g, ' ')
+      .trim();
+    if (text.length < 48 || text.length > 2600) continue;
+    if (noisePattern.test(text)) continue;
+    if (/copyright\s*©?\s*\d{4}/i.test(text)) continue;
+    if (seen.has(text)) continue;
+    seen.add(text);
+    cleaned.push(text);
+    if (cleaned.length >= 40) break;
+  }
+
+  if (cleaned.length >= 3) return cleaned;
+
+  // Fallback: extract structured JSON-LD articleBody when publishers render text via script data
+  const jsonLdMatches = html.match(
+    /<script[^>]*type=["']application\/ld\+json["'][^>]*>([\s\S]*?)<\/script>/gi
+  );
+  if (jsonLdMatches) {
+    const findArticleBody = (node: unknown): string => {
+      if (!node || typeof node !== 'object') return '';
+      if (Array.isArray(node)) {
+        for (const item of node) {
+          const found = findArticleBody(item);
+          if (found.length > 120) return found;
+        }
+        return '';
+      }
+      const record = node as Record<string, unknown>;
+      if (typeof record.articleBody === 'string' && record.articleBody.trim().length > 120) {
+        return record.articleBody.trim();
+      }
+      if (record['@graph']) {
+        return findArticleBody(record['@graph']);
+      }
+      return '';
+    };
+
+    for (const block of jsonLdMatches) {
+      const inner = block.replace(/^<script[^>]*>|<\/script>$/gi, '').trim();
+      try {
+        const parsed = JSON.parse(inner);
+        const bodyText = findArticleBody(parsed);
+        if (bodyText) {
+          const decoded = decodeHtmlEntities(bodyText).replace(/\r\n/g, '\n');
+          const splitParas = decoded
+            .split(/\n{2,}|\n/)
+            .map((p) => p.replace(/\s+/g, ' ').trim())
+            .filter((p) => p.length >= 40 && p.length <= 3000);
+          if (splitParas.length >= 2) return splitParas.slice(0, 40);
+          if (decoded.length >= 160) {
+            const sentences = decoded.match(/[^.!?]+[.!?]+/g) ?? [decoded];
+            const grouped: string[] = [];
+            for (let i = 0; i < sentences.length; i += 3) {
+              const chunk = sentences.slice(i, i + 3).join(' ').trim();
+              if (chunk.length >= 30) grouped.push(chunk);
+            }
+            if (grouped.length >= 2) return grouped.slice(0, 30);
+          }
+        }
+      } catch {
+        // Ignore malformed JSON-LD blocks
+      }
+    }
+  }
+
+  return cleaned;
+}
+
+async function validatePublicUrl(urlStr: string): Promise<URL | null> {
+  let parsed: URL;
+  try {
+    parsed = new URL(urlStr);
+  } catch {
+    return null;
+  }
+  if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return null;
+  if (parsed.port && parsed.port !== '80' && parsed.port !== '443') return null;
+  if (!parsed.hostname || net.isIP(parsed.hostname) !== 0) return null;
+  if (parsed.hostname.toLowerCase() === 'localhost' || parsed.hostname.endsWith('.local')) {
+    return null;
+  }
+  try {
+    const records = await dns.lookup(parsed.hostname, { all: true });
+    if (records.length === 0) return null;
+    for (const rec of records) {
+      if (isPrivateOrReservedIp(rec.address)) return null;
+    }
+  } catch {
+    return null;
+  }
+  return parsed;
+}
+
+async function safeFetchArticleHtml(initialUrl: string): Promise<string | null> {
+  let currentUrl = initialUrl;
+  const maxBytes = 2 * 1024 * 1024;
+
+  for (let hop = 0; hop < 4; hop += 1) {
+    const safeUrl = await validatePublicUrl(currentUrl);
+    if (!safeUrl) return null;
+
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 7000);
+
+    try {
+      const response = await fetch(safeUrl.toString(), {
+        redirect: 'manual',
+        signal: controller.signal,
+        headers: {
+          'User-Agent':
+            'Mozilla/5.0 (compatible; NewsProReader/1.0; +https://newspro.app)',
+          Accept: 'text/html,application/xhtml+xml;q=0.9,*/*;q=0.5',
+          'Accept-Language': 'en-US,en;q=0.9',
+        },
+      });
+
+      if (response.status >= 300 && response.status < 400) {
+        const location = response.headers.get('location');
+        if (!location) return null;
+        currentUrl = new URL(location, safeUrl).toString();
+        continue;
+      }
+
+      if (!response.ok) return null;
+      const contentType = response.headers.get('content-type') ?? '';
+      if (!/text\/html|application\/xhtml\+xml/i.test(contentType)) return null;
+
+      const reader = response.body?.getReader();
+      if (!reader) return null;
+
+      const chunks: Uint8Array[] = [];
+      let total = 0;
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (value) {
+          total += value.byteLength;
+          if (total > maxBytes) break;
+          chunks.push(value);
+        }
+      }
+
+      const combined = new Uint8Array(total > maxBytes ? maxBytes : total);
+      let offset = 0;
+      for (const chunk of chunks) {
+        const remaining = combined.byteLength - offset;
+        if (remaining <= 0) break;
+        const slice = chunk.byteLength > remaining ? chunk.subarray(0, remaining) : chunk;
+        combined.set(slice, offset);
+        offset += slice.byteLength;
+      }
+      return new TextDecoder('utf-8', { fatal: false }).decode(combined);
+    } catch {
+      return null;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+  return null;
+}
 
 const CATEGORY_PLATE_MAP: Record<string, string> = {
   'Current Affairs': 'civic-forum',
@@ -375,8 +676,15 @@ async function fetchSingleFeed(
       if (title.length < 4) return null;
 
       const sourceUrl = safeHttpUrl(item.link ?? item.guid);
+      const rawRichContent = String(
+        (item as unknown as Record<string, unknown>).contentEncoded ??
+          item.content ??
+          item.summary ??
+          ''
+      );
+      const richParagraphs = extractParagraphsFromHtml(rawRichContent);
       const summary = stripHtml(
-        String(item.contentSnippet ?? item.content ?? item.summary ?? '')
+        String(item.contentSnippet ?? rawRichContent ?? '')
       ).slice(0, 580);
 
       const pubTimeRaw = item.isoDate || item.pubDate;
@@ -390,20 +698,14 @@ async function fetchSingleFeed(
 
       const imageUrl = extractRssImage(item as unknown as Record<string, unknown>);
       const id = makeSlugId(`rss-${feed.id}`, sourceUrl || title);
-      const bodyParagraphs: string[] = [];
+      const bodyParagraphs: string[] =
+        richParagraphs.length >= 2
+          ? richParagraphs
+          : summary
+            ? [summary]
+            : [`Latest dispatch reported by ${feed.sourceName} under the ${category} desk.`];
 
-      if (summary) {
-        bodyParagraphs.push(summary);
-      } else {
-        bodyParagraphs.push(
-          `Latest dispatch reported by ${feed.sourceName} under the ${category} desk.`
-        );
-      }
-
-      bodyParagraphs.push(
-        `Published via live RSS feed from ${feed.sourceName}. For the complete original report, archival updates, and media coverage, open the verified publisher link below.`
-      );
-
+      const totalBodyLength = bodyParagraphs.join(' ').length;
       const citations: CitationItem[] = sourceUrl
         ? [{ title: `${feed.sourceName} — Original Report`, url: sourceUrl }]
         : [];
@@ -411,13 +713,13 @@ async function fetchSingleFeed(
       const entry: NormalizedArticlePayload = {
         id,
         title,
-        dek: summary || `Live coverage from ${feed.sourceName}.`,
+        dek: summary || bodyParagraphs[0].slice(0, 240) || `Live coverage from ${feed.sourceName}.`,
         category,
         subtopics: ['Live Feed', feed.label.slice(0, 28)],
         author: { name: feed.sourceName, role: 'Live RSS Wire' },
         publishedAt: formatEditorialDate(publishedTimestamp),
         publishedTimestamp,
-        readMinutes: Math.max(2, Math.min(6, Math.ceil(summary.length / 260) + 1)),
+        readMinutes: Math.max(2, Math.min(15, Math.ceil(totalBodyLength / 900) + 1)),
         viewsCount: 18500 + (Math.abs(publishedTimestamp) % 12000),
         isFeatured: false,
         isTrending: true,
@@ -426,11 +728,12 @@ async function fetchSingleFeed(
         sourceUrl,
         ...(imageUrl ? { imageUrl } : {}),
         imageAlt: `${title} — ${feed.sourceName}`,
-        figureCaption: `Source: ${feed.sourceName} live feed (${formatEditorialDate(publishedTimestamp)}).`,
+        figureCaption: `Source: ${feed.sourceName} (${formatEditorialDate(publishedTimestamp)}).`,
         editorialPlate: feed.editorialPlate,
         body: bodyParagraphs,
         citations,
       };
+      registerKnownArticle(entry);
       return entry;
     })
     .filter((entry): entry is NormalizedArticlePayload => entry !== null);
@@ -473,6 +776,83 @@ async function createServer() {
         defaultEnabled,
       })),
       newsApiConfigured: Boolean(process.env.NEWS_API_KEY?.trim()),
+    });
+  });
+
+  // Extract full readable article paragraphs from original source for in-app reading (zero redirects)
+  app.post('/api/live/article', async (req: Request, res: Response) => {
+    const clientIp = req.ip || 'unknown';
+    if (isRateLimited(`article:${clientIp}`, 30, 60_000)) {
+      res.status(429).json({ error: 'Too many article requests. Please wait a moment.' });
+      return;
+    }
+
+    const body = (req.body ?? {}) as { id?: unknown; fallbackUrl?: unknown };
+    const id = typeof body.id === 'string' ? body.id.trim().slice(0, 140) : '';
+    if (!id) {
+      res.status(400).json({ error: 'Missing article ID.' });
+      return;
+    }
+
+    const cached = fullArticleCache.get(id);
+    if (cached && Date.now() - cached.fetchedAt < ARTICLE_CACHE_TTL_MS) {
+      res.json({
+        id,
+        paragraphs: cached.paragraphs,
+        extracted: cached.extracted,
+        sourceName: cached.sourceName,
+        cached: true,
+      });
+      return;
+    }
+
+    const known = knownArticleSources.get(id);
+    let targetUrl = known?.url ?? '';
+    let sourceName = known?.sourceName ?? 'Original Source';
+
+    // Only accept a fallbackUrl if its hostname strictly matches our known news publisher list
+    if (!targetUrl && typeof body.fallbackUrl === 'string') {
+      const candidate = safeHttpUrl(body.fallbackUrl);
+      if (candidate) {
+        try {
+          const parsed = new URL(candidate);
+          if (isAllowedPublisherHost(parsed.hostname)) {
+            targetUrl = parsed.toString();
+            sourceName = parsed.hostname.replace(/^www\./, '');
+          }
+        } catch {
+          targetUrl = '';
+        }
+      }
+    }
+
+    if (!targetUrl) {
+      res.json({ id, paragraphs: [], extracted: false, sourceName });
+      return;
+    }
+
+    const html = await safeFetchArticleHtml(targetUrl);
+    const paragraphs = html ? extractParagraphsFromHtml(html) : [];
+    const extracted = paragraphs.length >= 2;
+
+    if (fullArticleCache.size >= 400) {
+      const oldestKey = fullArticleCache.keys().next().value;
+      if (oldestKey) fullArticleCache.delete(oldestKey);
+    }
+
+    fullArticleCache.set(id, {
+      fetchedAt: Date.now(),
+      paragraphs: extracted ? paragraphs : [],
+      extracted,
+      sourceName,
+    });
+
+    res.json({
+      id,
+      paragraphs: extracted ? paragraphs : [],
+      extracted,
+      sourceName,
+      cached: false,
     });
   });
 
@@ -615,13 +995,12 @@ async function createServer() {
 
           const paragraphs: string[] = [];
           if (description) paragraphs.push(description);
-          if (snippet && snippet !== description) paragraphs.push(snippet);
-          if (paragraphs.length === 0) {
-            paragraphs.push(`Latest report syndicated via ${sourceName} on the ${assignedCategory} desk.`);
+          if (snippet && snippet !== description && !description.includes(snippet.slice(0, 60))) {
+            paragraphs.push(snippet);
           }
-          paragraphs.push(
-            `Synced live from ${sourceName} via NewsAPI. Open the verified publisher link below to read the full original report.`
-          );
+          if (paragraphs.length === 0) {
+            paragraphs.push(`Latest report from ${sourceName} on the ${assignedCategory} desk.`);
+          }
 
           const authorRaw = stripHtml(String(item.author ?? '')).slice(0, 100);
           const authorDisplay = authorRaw && !authorRaw.startsWith('http') ? authorRaw : sourceName;
@@ -636,10 +1015,10 @@ async function createServer() {
             dek: description || paragraphs[0].slice(0, 240),
             category: assignedCategory,
             subtopics: ['NewsAPI', assignedCategory.slice(0, 24)],
-            author: { name: authorDisplay, role: 'NewsAPI Live Wire' },
+            author: { name: authorDisplay, role: `${sourceName} Correspondent` },
             publishedAt: formatEditorialDate(publishedTimestamp),
             publishedTimestamp,
-            readMinutes: Math.max(2, Math.min(8, Math.ceil(paragraphs.join(' ').length / 900) + 1)),
+            readMinutes: Math.max(2, Math.min(12, Math.ceil(paragraphs.join(' ').length / 900) + 1)),
             viewsCount: 20500 + (Math.abs(publishedTimestamp) % 11000),
             isFeatured: false,
             isTrending: true,
@@ -648,11 +1027,12 @@ async function createServer() {
             sourceUrl,
             ...(imageUrl ? { imageUrl } : {}),
             imageAlt: `${title} — ${sourceName}`,
-            figureCaption: `Source: ${sourceName} via NewsAPI (${formatEditorialDate(publishedTimestamp)}).`,
+            figureCaption: `Source: ${sourceName} (${formatEditorialDate(publishedTimestamp)}).`,
             editorialPlate: CATEGORY_PLATE_MAP[assignedCategory] ?? 'global-meridian',
             body: paragraphs,
             citations,
           };
+          registerKnownArticle(entry);
           return entry;
         })
         .filter((item): item is NormalizedArticlePayload => item !== null)

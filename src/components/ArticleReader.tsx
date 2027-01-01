@@ -1,11 +1,11 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   ArrowLeft,
   ArrowRight,
   Bookmark,
   Check,
   Clock,
-  ExternalLink,
+  Loader2,
   Share2,
   Trash2,
   Type,
@@ -13,7 +13,6 @@ import {
 import { NewsArticle, ReaderFont, ReaderTextSize } from '../types/news';
 import { ArticleMedia } from './ArticleMedia';
 import { ArticleCard } from './ArticleCard';
-import { sanitizeUrl } from '../lib/firebase';
 
 interface ArticleReaderProps {
   article: NewsArticle;
@@ -29,6 +28,7 @@ interface ArticleReaderProps {
   onToggleSave: (articleId: string) => void;
   onDeleteArticle?: (articleId: string) => void;
   onOpenArticle: (articleId: string) => void;
+  onArticleBodyLoaded?: (articleId: string, paragraphs: string[]) => void;
 }
 
 export const ArticleReader: React.FC<ArticleReaderProps> = ({
@@ -45,14 +45,77 @@ export const ArticleReader: React.FC<ArticleReaderProps> = ({
   onToggleSave,
   onDeleteArticle,
   onOpenArticle,
+  onArticleBodyLoaded,
 }) => {
   const [scrollProgress, setScrollProgress] = useState(0);
   const [copied, setCopied] = useState(false);
+  const [loadingFull, setLoadingFull] = useState(false);
+  const [fullExtractedFailed, setFullExtractedFailed] = useState(false);
+  const attemptedIdsRef = useRef<Set<string>>(new Set());
+
+  const safeBody = Array.isArray(article.body)
+    ? article.body.filter((p) => typeof p === 'string' && p.trim().length > 0)
+    : [];
 
   useEffect(() => {
     window.scrollTo({ top: 0, behavior: 'auto' });
     setScrollProgress(0);
+    setFullExtractedFailed(false);
   }, [article.id]);
+
+  // Automatically fetch full original article text into NewsPro without redirecting off-site
+  useEffect(() => {
+    const initialBody = Array.isArray(article.body) ? article.body : [];
+    const totalChars = initialBody.join(' ').length;
+    const isShortLiveStory =
+      article.sourceType === 'live_rss' &&
+      (initialBody.length <= 2 || totalChars < 800);
+
+    if (!isShortLiveStory || attemptedIdsRef.current.has(article.id)) {
+      setLoadingFull(false);
+      return;
+    }
+
+    let active = true;
+    attemptedIdsRef.current.add(article.id);
+    setLoadingFull(true);
+    setFullExtractedFailed(false);
+
+    fetch('/api/live/article', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        id: article.id,
+        fallbackUrl: article.sourceUrl || '',
+      }),
+    })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (!active) return;
+        const incoming = Array.isArray(data?.paragraphs)
+          ? (data.paragraphs as string[]).filter(
+              (p) => typeof p === 'string' && p.trim().length > 0
+            )
+          : [];
+        if (incoming.length >= 2) {
+          onArticleBodyLoaded?.(article.id, incoming);
+        } else {
+          setFullExtractedFailed(true);
+        }
+      })
+      .catch(() => {
+        if (active) setFullExtractedFailed(true);
+      })
+      .finally(() => {
+        if (active) setLoadingFull(false);
+      });
+
+    return () => {
+      active = false;
+    };
+    // Intentionally omit article.body so hydrating the body never cancels the fetch or loops
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [article.id, article.sourceType, article.sourceUrl, onArticleBodyLoaded]);
 
   useEffect(() => {
     const handleScroll = () => {
@@ -93,10 +156,9 @@ export const ArticleReader: React.FC<ArticleReaderProps> = ({
 
   const fontClass = readerFont === 'serif' ? 'font-editorial' : 'font-sans';
   const nextArticle = relatedArticles[0];
-  const safeSourceUrl = sanitizeUrl(article.sourceUrl);
-  const validCitations = (article.citations ?? [])
-    .map((c) => ({ title: c.title, url: sanitizeUrl(c.url) }))
-    .filter((c) => c.url.length > 0);
+  const citationNames = (article.citations ?? [])
+    .map((c) => String(c?.title ?? '').replace(/\s*—\s*Original Report$/i, '').trim())
+    .filter((name, idx, arr) => name.length > 0 && arr.indexOf(name) === idx);
 
   return (
     <div className="min-h-screen bg-white dark:bg-slate-950 transition-colors pb-24 md:pb-16">
@@ -284,7 +346,7 @@ export const ArticleReader: React.FC<ArticleReaderProps> = ({
         <div
           className={`max-w-2xl mx-auto space-y-5 text-slate-800 dark:text-slate-200 ${fontClass} ${sizeClass}`}
         >
-          {article.body.map((paragraph, idx) => (
+          {(safeBody.length > 0 ? safeBody : [article.dek || 'Report details are loading.']).map((paragraph, idx) => (
             <React.Fragment key={idx}>
               <p
                 className={
@@ -304,44 +366,39 @@ export const ArticleReader: React.FC<ArticleReaderProps> = ({
               )}
             </React.Fragment>
           ))}
+          {loadingFull && (
+            <div
+              role="status"
+              className="flex items-center gap-2 pt-2 text-xs font-sans text-slate-500 dark:text-slate-400"
+            >
+              <Loader2 className="w-3.5 h-3.5 animate-spin text-sky-600 dark:text-sky-400" />
+              <span>Loading full report from {article.sourceName || 'source'}...</span>
+            </div>
+          )}
+
+          {!loadingFull && fullExtractedFailed && article.sourceType === 'live_rss' && (
+            <p className="pt-2 text-xs font-sans text-slate-500 dark:text-slate-400">
+              Showing the verified report summary from {article.sourceName || 'the original source'} directly in NewsPro.
+            </p>
+          )}
         </div>
 
-        {/* Verified Source Links & Citations */}
-        {(safeSourceUrl || validCitations.length > 0) && (
+        {/* Plain-text Source Attribution (stays inside NewsPro, no redirects) */}
+        {(article.sourceName || citationNames.length > 0) && (
           <div className="max-w-2xl mx-auto mt-10 pt-6 border-t border-slate-200 dark:border-slate-800">
-            <h2 className="text-sm font-bold text-slate-900 dark:text-slate-100 mb-3">
-              Sources & Original Reporting
+            <h2 className="text-sm font-bold text-slate-900 dark:text-slate-100 mb-2">
+              Source Attribution
             </h2>
-            <div className="flex flex-col gap-2">
-              {validCitations.length > 0 ? (
-                validCitations.map((cite) => (
-                  <a
-                    key={cite.url}
-                    href={cite.url}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="group flex items-center justify-between gap-3 px-4 py-3 rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 hover:border-sky-400 dark:hover:border-sky-600 transition-colors"
-                  >
-                    <span className="text-sm font-medium text-slate-800 dark:text-slate-200 group-hover:text-sky-600 dark:group-hover:text-sky-400 truncate">
-                      {cite.title || cite.url}
-                    </span>
-                    <ExternalLink className="w-4 h-4 text-slate-400 group-hover:text-sky-500 shrink-0" />
-                  </a>
-                ))
-              ) : (
-                <a
-                  href={safeSourceUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="group inline-flex items-center justify-between gap-3 px-4 py-3 rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 hover:border-sky-400 dark:hover:border-sky-600 transition-colors"
-                >
-                  <span className="text-sm font-medium text-slate-800 dark:text-slate-200 group-hover:text-sky-600 dark:group-hover:text-sky-400">
-                    Read original report at {article.sourceName || 'Publisher'}
-                  </span>
-                  <ExternalLink className="w-4 h-4 text-slate-400 group-hover:text-sky-500 shrink-0" />
-                </a>
-              )}
-            </div>
+            <p className="text-sm text-slate-600 dark:text-slate-400">
+              Reported by{' '}
+              <span className="font-semibold text-slate-900 dark:text-slate-200">
+                {article.sourceName || citationNames[0]}
+              </span>
+              {citationNames.length > 1
+                ? ` · Additional reporting: ${citationNames.slice(1, 5).join(', ')}`
+                : ''}
+              . Displayed directly in NewsPro Reader.
+            </p>
           </div>
         )}
 

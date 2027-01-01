@@ -84,7 +84,7 @@ function EditorialPlateSvg({
     },
   };
 
-  const palette = palettes[variant];
+  const palette = palettes[variant] ?? palettes['cinema-grid'];
 
   return (
     <div

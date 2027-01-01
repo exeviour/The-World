@@ -2,7 +2,6 @@ import React, { useState } from 'react';
 import {
   Check,
   CloudUpload,
-  ExternalLink,
   Globe,
   Loader2,
   LogIn,
@@ -553,17 +552,13 @@ export const StudioView: React.FC<StudioViewProps> = ({
                       </div>
 
                       <div className="flex items-center gap-2 shrink-0">
-                        {art.sourceUrl && (
-                          <a
-                            href={sanitizeUrl(art.sourceUrl)}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            className="min-h-[34px] min-w-[34px] flex items-center justify-center rounded-lg border border-slate-200 dark:border-slate-700 text-slate-500 hover:text-sky-600 dark:hover:text-sky-400"
-                            aria-label="Open original source"
-                          >
-                            <ExternalLink className="w-3.5 h-3.5" />
-                          </a>
-                        )}
+                        <button
+                          type="button"
+                          onClick={() => onOpenArticle(art.id)}
+                          className="min-h-[34px] px-3 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:border-sky-400 hover:text-sky-600 dark:hover:text-sky-400 transition-colors whitespace-nowrap"
+                        >
+                          Read
+                        </button>
                         <button
                           type="button"
                           disabled={isSavedCloud || savingId === art.id}
@@ -748,17 +743,13 @@ export const StudioView: React.FC<StudioViewProps> = ({
                       </div>
 
                       <div className="flex items-center gap-2 shrink-0">
-                        {art.sourceUrl && (
-                          <a
-                            href={sanitizeUrl(art.sourceUrl)}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            className="min-h-[34px] min-w-[34px] flex items-center justify-center rounded-lg border border-slate-200 dark:border-slate-700 text-slate-500 hover:text-sky-600 dark:hover:text-sky-400"
-                            aria-label="Open original source"
-                          >
-                            <ExternalLink className="w-3.5 h-3.5" />
-                          </a>
-                        )}
+                        <button
+                          type="button"
+                          onClick={() => onOpenArticle(art.id)}
+                          className="min-h-[34px] px-3 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:border-sky-400 hover:text-sky-600 dark:hover:text-sky-400 transition-colors whitespace-nowrap"
+                        >
+                          Read
+                        </button>
                         <button
                           type="button"
                           disabled={isSavedCloud || savingId === art.id}
@@ -940,19 +931,10 @@ export const StudioView: React.FC<StudioViewProps> = ({
                         {art.dek}
                       </p>
                       {art.citations && art.citations.length > 0 && (
-                        <div className="flex flex-wrap gap-x-3 gap-y-1 pt-2 border-t border-slate-100 dark:border-slate-800 text-xs">
-                          {art.citations.slice(0, 3).map((cite) => (
-                            <a
-                              key={cite.url}
-                              href={sanitizeUrl(cite.url)}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              className="inline-flex items-center gap-1 text-sky-600 dark:text-sky-400 hover:underline max-w-[220px] truncate"
-                            >
-                              <span className="truncate">{cite.title}</span>
-                              <ExternalLink className="w-3 h-3 shrink-0" />
-                            </a>
-                          ))}
+                        <div className="flex flex-wrap gap-x-3 gap-y-1 pt-2 border-t border-slate-100 dark:border-slate-800 text-xs text-slate-500 dark:text-slate-400">
+                          <span>
+                            Sources: {art.citations.slice(0, 3).map((c) => c.title).join(' · ')}
+                          </span>
                         </div>
                       )}
                     </div>
